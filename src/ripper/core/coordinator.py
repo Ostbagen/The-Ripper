@@ -74,6 +74,7 @@ class Coordinator:
         cache_dir: Path | None = None,
     ) -> None:
         self._providers = providers
+        self._injected = providers is not None  # tests supply their own
         self.cache_dir = cache_dir or config_dir() / "cache"
         self.settings = settings
         self.db = db
@@ -144,13 +145,17 @@ class Coordinator:
             raise ProviderDisabled("MusicBrainz lookups are switched off in Settings.")
         if kind == "artwork" and not s.artwork_enabled:
             raise ProviderDisabled("Artwork downloads are switched off in Settings.")
-        if self._providers is None:
-            agent = f"The Ripper/{__version__} ( {s.contact.strip() or REPO_URL} )"
+        agent = f"The Ripper/{__version__} ( {s.contact.strip() or REPO_URL} )"
+        if not self._injected and (
+            self._providers is None or self._providers.client.user_agent != agent
+        ):
             client = HttpClient(agent)
             cache = Cache(self.cache_dir / "providers")
             self._providers = Providers(client, MusicBrainz(client, cache), CoverArtArchive(client))
-        self._providers.client.offline = s.offline_mode
-        return self._providers
+        providers = self._providers
+        assert providers is not None
+        providers.client.offline = s.offline_mode
+        return providers
 
     @staticmethod
     def query_key(album: str, artist: str) -> str:

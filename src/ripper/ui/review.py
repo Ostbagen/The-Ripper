@@ -23,6 +23,7 @@ from ripper.core.coordinator import Coordinator
 from ripper.core.playqueue import QueueItem
 from ripper.storage.export import FORMATS
 from ripper.storage.session import SOURCE_FORMATS, Session
+from ripper.ui.matchdialog import MatchDialog
 from ripper.ui.playback import PlayerBar
 from ripper.ui.widgets import WaveformView, button, clock, label, table
 
@@ -48,6 +49,13 @@ class ReviewPage(QWidget):
         header = QHBoxLayout()
         header.addWidget(label("Track review", "heading"))
         header.addWidget(self.picker, 1)
+        header.addWidget(
+            button(
+                "Find release online…",
+                self.find_release,
+                tip="Look the album up on MusicBrainz and review suggested names.",
+            )
+        )
         header.addWidget(button("Open folder", self.open_folder))
 
         self.album = QLineEdit(placeholderText="Album")
@@ -248,6 +256,12 @@ class ReviewPage(QWidget):
                 self._fixed(origin),
             ]
             cells[-1].setToolTip(segment.evidence)
+            for column, name in ((3, "title"), (4, "artist")):
+                source = segment.provenance.get(name)
+                if source:
+                    cells[column].setToolTip(
+                        "Typed by you" if source == "user" else f"Suggested by {source}"
+                    )
             for column, cell in enumerate(cells):
                 self.tracks.setItem(row, column, cell)
         self.tracks.selectRow(min(select, len(session.segments) - 1))
@@ -275,10 +289,15 @@ class ReviewPage(QWidget):
         s = self.session
         if self._filling or not s:
             return
-        s.album = self.album.text().strip()
-        s.album_artist = self.artist.text().strip()
-        s.year = self.year.text().strip()
-        s.genre = self.genre.text().strip()
+        for name, edit in (
+            ("album", self.album),
+            ("album_artist", self.artist),
+            ("year", self.year),
+            ("genre", self.genre),
+        ):
+            value = edit.text().strip()
+            if value != getattr(s, name):
+                s.set_album_field(name, value, "user")
         s.disc = self.disc.value()
         s.source_format = self.source.currentData()
         s.notes = self.notes.toPlainText()
@@ -291,10 +310,12 @@ class ReviewPage(QWidget):
         if item.column() == 0:
             segment.include = item.checkState() == Qt.CheckState.Checked
             self.wave.set_segments(self.wave.starts, [s.include for s in self.session.segments])
-        elif item.column() == 3:
-            segment.title = item.text().strip()
-        elif item.column() == 4:
-            segment.artist = item.text().strip()
+        elif item.column() in (3, 4):
+            name = "title" if item.column() == 3 else "artist"
+            value = item.text().strip()
+            if value != getattr(segment, name):
+                self.session.set_track_field(item.row(), name, value, "user")
+                item.setToolTip("Typed by you")
         self._save()
 
     def _cursor_moved(self, frame: int) -> None:
@@ -302,6 +323,13 @@ class ReviewPage(QWidget):
             self.cursor_label.setText(
                 f"Cursor {clock(frame / self.session.samplerate, tenths=True)}"
             )
+
+    def find_release(self) -> None:
+        if not self.session:
+            return
+        dialog = MatchDialog(self.core, self.session, self)
+        dialog.applied.connect(lambda: self.show_session(dialog.session))
+        dialog.exec()
 
     def split(self) -> None:
         if self.session:

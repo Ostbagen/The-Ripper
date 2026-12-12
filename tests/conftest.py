@@ -3,6 +3,7 @@ import zlib
 
 import numpy as np
 import pytest
+from fakeserver import Server
 
 from ripper.storage.session import Session
 from ripper.wav import WavWriter
@@ -53,3 +54,10 @@ def png(width: int = 600, height: int = 600) -> bytes:
         + chunk(b"IDAT", zlib.compress(raw))
         + chunk(b"IEND", b"")
     )
+
+
+@pytest.fixture
+def server():
+    s = Server()
+    yield s
+    s.close()

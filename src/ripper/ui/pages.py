@@ -247,22 +247,39 @@ class SettingsPage(QWidget):
         form.addRow("Library folder", folder)
         form.addRow("Naming template", self.template)
         form.addRow("", label("Fields: " + ", ".join(f"{{{f}}}" for f in naming.FIELDS), "muted"))
+        self.offline = QCheckBox("Offline mode: never connect to the internet")
+        self.musicbrainz = QCheckBox("Allow MusicBrainz lookups (sends album and artist names)")
+        self.artwork = QCheckBox("Allow cover art downloads (Cover Art Archive)")
+        self.contact = QLineEdit(placeholderText="Optional email or web address")
+        self.contact.setAccessibleName("Contact for the User-Agent")
+        form.addRow("Network", self.offline)
+        form.addRow("", self.musicbrainz)
+        form.addRow("", self.artwork)
+        form.addRow("Contact", self.contact)
         layout = QVBoxLayout(self)
         layout.addWidget(label("Settings", "heading"))
         layout.addLayout(form)
         layout.addWidget(button("Save settings", self.save, "primary"))
-        layout.addWidget(
-            label(
-                "This version makes no network connections: nothing about your audio leaves "
-                "this computer.",
-                "muted",
-            )
+        note = label(
+            "Your audio never leaves this computer. A lookup only happens when you press "
+            "Search in Find release, and sends the album, artist, barcode or catalogue "
+            "number and track counts and lengths to MusicBrainz. The contact address, if "
+            "given, is added to the program's identification so MusicBrainz can reach "
+            "you. Capture, playback and export work with no network at all.",
+            "muted",
         )
+        note.setWordWrap(True)
+        layout.addWidget(note)
         layout.addStretch(1)
 
     def showEvent(self, event) -> None:
         self.root.setText(self.core.settings.library_root)
         self.template.setText(self.core.settings.naming_template)
+        s = self.core.settings
+        self.offline.setChecked(s.offline_mode)
+        self.musicbrainz.setChecked(s.musicbrainz_enabled)
+        self.artwork.setChecked(s.artwork_enabled)
+        self.contact.setText(s.contact)
         super().showEvent(event)
 
     def choose(self) -> None:
@@ -296,5 +313,10 @@ class SettingsPage(QWidget):
             return
         self.core.settings.library_root = str(root)
         self.core.settings.naming_template = self.template.text()
-        self.core.settings.save()
+        s = self.core.settings
+        s.offline_mode = self.offline.isChecked()
+        s.musicbrainz_enabled = self.musicbrainz.isChecked()
+        s.artwork_enabled = self.artwork.isChecked()
+        s.contact = self.contact.text().strip()
+        s.save()
         self.saved.emit()
