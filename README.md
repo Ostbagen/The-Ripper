@@ -1,0 +1,92 @@
+# The Ripper
+
+A desktop workstation for capturing music from physical media, reviewing track
+boundaries, exporting tracks and playing them.
+
+**Status: 0.1, an early first slice.** It records, splits, exports and plays. It does
+not yet identify music, fetch metadata, artwork or lyrics, or restore audio.
+
+## Run it
+
+Needs Python 3.11 or newer.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+python -m ripper
+```
+
+On Linux also install PortAudio and the Qt system libraries, for example
+`sudo apt install libportaudio2 libegl1 libxkbcommon0`. The Windows and macOS
+packages of `sounddevice` and `soundfile` include their native libraries.
+
+To try the interface without audio hardware, set `RIPPER_AUDIO_BACKEND=fake`
+(a synthetic 440 Hz input; playback is silent).
+
+## First recording
+
+1. **Recording studio:** pick the input, sample rate and bit depth, press
+   **Enable input** and set the level on your source or interface.
+2. Choose the source (vinyl, cassette, ...), then **Record**. Press **M** at each new
+   track if you like. **Stop** saves.
+3. **Track review:** drag boundaries, split or merge, or use **Suggest splits** to find
+   quiet gaps. Name the tracks and listen.
+4. **Preview names**, then **Export tracks** (FLAC, WAV or AIFF).
+5. **Library:** play the exported tracks. **Activity** shows what happened.
+
+Shortcuts: Space play/pause, Ctrl+R record, Ctrl+P pause, Ctrl+. stop, M marker,
+Ctrl+1 to Ctrl+5 pages.
+
+## Where your files go
+
+By default `Music/The Ripper/`:
+
+```
+Sessions/<date_time>/master.wav      untouched capture, set read-only
+                     master.sha256   checksum of the master
+                     session.json    boundaries, names, notes
+                     master.cue      written on export
+                     export-*.json   what was exported, and that it was verified
+Library/<artist>/<year - album>/...  exported tracks
+```
+
+Back up the `Sessions` folder: it holds everything needed to export again.
+Settings and the library index live in `%APPDATA%\the-ripper`,
+`~/Library/Application Support/the-ripper` or `~/.config/the-ripper`.
+
+## Tests
+
+```bash
+pytest                              # synthetic audio device, runs anywhere
+RIPPER_HARDWARE_TEST=1 pytest tests/test_hardware.py   # needs an audio loopback
+ruff check . && mypy
+```
+
+## What has and has not been tested
+
+Tested on Linux only, with a synthetic device and a PulseAudio virtual loopback. This
+includes one five-minute 96 kHz / 24-bit recording under heavy background load, with
+no gaps and no discontinuities in the test tone.
+
+The loopback test depends on the virtual device and is not perfectly repeatable: one
+run read the signal level 6% low, which could not be reproduced in 16 further runs.
+
+**Not yet tested:** Windows, macOS, a physical audio interface or turntable, a full
+LP side or longer, and unplugging a real device.
+
+## Known limitations
+
+- No recognition, metadata lookup, artwork, lyrics, restoration or source detection.
+  The source format is a label you choose.
+- No input monitoring (listening through the app while recording), pre-roll or auto-stop.
+- The master holds what the operating system delivers. Shared-mode drivers may
+  resample or mix; exclusive and bit-perfect modes are not supported.
+- Exported tags do not include album artist, and no cover art is embedded.
+- No MP3, AAC, Opus or ALAC export.
+- No gapless playback, playlists, ratings, history or media keys. The queue is not saved.
+- Library entries cannot be edited, and deleted files are not removed from the index.
+- Enabling an input and rescanning devices briefly freeze the window.
+- No installer.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PLAN.md](docs/PLAN.md).

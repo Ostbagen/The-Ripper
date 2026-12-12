@@ -1,0 +1,330 @@
+"""The application's workflows, independent of any UI toolkit.
+
+Call from one thread (the UI thread). Engine events must be forwarded to
+:meth:`handle_event` on that same thread.
+"""
+
+from __future__ import annotations
+
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Protocol
+
+from ripper.analysis import peaks, silence
+from ripper.core.jobs import JobContext, JobRunner
+from ripper.core.settings import Settings
+from ripper.engine.client import EngineError, EngineTimeout
+from ripper.library import scanner
+from ripper.library.db import Database
+from ripper.storage import export
+from ripper.storage.session import (
+    Session,
+    list_sessions,
+    recover_interrupted,
+    sha256_file,
+)
+from ripper.wav import SAMPLE_BYTES
+
+MIN_FREE_BYTES = 500 * 1024 * 1024
+
+
+class SaveError(RuntimeError):
+    pass
+
+
+class Engine(Protocol):
+    def request(self, cmd: str, timeout: float = 15.0, **args: Any) -> Any: ...
+
+
+def device_key(device: dict[str, Any]) -> str:
+    return f"{device['name']}|{device['hostapi']}"
+
+
+class Coordinator:
+    def __init__(
+        self, settings: Settings, db: Database, engine: Engine, jobs: JobRunner | None = None
+    ) -> None:
+        self.settings = settings
+        self.db = db
+        self.engine = engine
+        self.jobs = jobs or JobRunner(db)
+        self.recording: Session | None = None
+        self.paused = False
+        self._exports: dict[str, str] = {}  # session id -> job id
+
+    # -- startup ----------------------------------------------------------
+
+    def recover(self) -> list[Session]:
+        recovered = recover_interrupted(self.settings.sessions_dir)
+        for session in recovered:
+            self.db.log(
+                "warning",
+                f"Recovered an interrupted recording ({session.duration:.0f} s)",
+                session.label,
+            )
+            if session.frames:
+                self._finish_in_background(session)
+        for problem in list_sessions(self.settings.sessions_dir)[1]:
+            self.db.log("error", "A session could not be read", detail=problem)
+        return recovered
+
+    def sessions(self) -> list[Session]:
+        return list_sessions(self.settings.sessions_dir)[0]
+
+    # -- devices ----------------------------------------------------------
+
+    def devices(self, refresh: bool = False) -> list[dict[str, Any]]:
+        return self.engine.request("list_devices", refresh=refresh)
+
+    def open_input(self, device: dict[str, Any]) -> dict[str, Any]:
+        s = self.settings
+        channels = min(s.channels, device["inputs"])
+        result = self.engine.request(
+            "input_open",
+            device=device["id"],
+            samplerate=s.samplerate,
+            channels=channels,
+            sample_format=s.sample_format,
+        )
+        s.input_device = device_key(device)
+        return {**result, "channels": channels}
+
+    def seconds_of_space(self, channels: int) -> float:
+        root = Path(self.settings.library_root)
+        while not root.exists():
+            root = root.parent
+        free = max(0, shutil.disk_usage(root).free - MIN_FREE_BYTES)
+        rate = self.settings.samplerate * channels * SAMPLE_BYTES[self.settings.sample_format]
+        return free / rate
+
+    # -- recording --------------------------------------------------------
+
+    def start_recording(self, device_name: str, channels: int, **details: str) -> Session:
+        if self.recording:
+            raise RuntimeError("a recording is already running")
+        if self.seconds_of_space(channels) <= 0:
+            raise RuntimeError("less than 500 MB of disk space is left")
+        session = Session.create(
+            self.settings.sessions_dir,
+            samplerate=self.settings.samplerate,
+            channels=channels,
+            sample_format=self.settings.sample_format,
+            device=device_name,
+            **details,
+        )
+        try:
+            self.engine.request("record_start", path=str(session.master))
+        except EngineTimeout:
+            self._abandon_slow_start(session)
+            raise
+        except Exception:
+            if not session.master.exists() or session.master.stat().st_size <= 128:
+                shutil.rmtree(session.folder, ignore_errors=True)  # holds no audio
+            raise
+        self.recording, self.paused = session, False
+        self.db.log("info", "Recording started", session.label)
+        return session
+
+    def _abandon_slow_start(self, session: Session) -> None:
+        """The engine did not answer in time; it may well be recording. Keep everything."""
+        self.db.log(
+            "error",
+            "The audio engine was too slow to start recording",
+            session.label,
+            f"The session folder has been kept: {session.folder}",
+        )
+        self.recording = session
+        try:
+            summary = self.engine.request("record_stop", timeout=60.0)
+        except EngineError:
+            self.recording = None  # recovery will repair it once the engine lets go
+        else:
+            self._close_recording(summary)
+
+    def toggle_pause(self) -> bool:
+        if not self.recording:
+            return False
+        self.engine.request("record_resume" if self.paused else "record_pause")
+        self.paused = not self.paused
+        self.db.log(
+            "info", "Recording paused" if self.paused else "Recording resumed", self.recording.label
+        )
+        return self.paused
+
+    def add_marker(self) -> int | None:
+        if not self.recording:
+            return None
+        frame = self.engine.request("record_mark")["frame"]
+        if self.recording.add_split(frame, "recording-marker") is None:
+            return None
+        self.recording.save()
+        self.db.log(
+            "info",
+            f"Marker added at {frame / self.recording.samplerate:.1f} s",
+            self.recording.label,
+        )
+        return frame
+
+    def stop_recording(self) -> Session | None:
+        if not self.recording:
+            return None
+        try:
+            summary = self.engine.request("record_stop", timeout=60.0)
+        except EngineTimeout:
+            raise  # still stopping; the user can try again
+        except EngineError:
+            self.recording, self.paused = None, False  # the engine is not recording
+            self.recover()
+            raise
+        return self._close_recording(summary)
+
+    def _close_recording(self, summary: dict[str, Any]) -> Session | None:
+        session = self.recording
+        if session is None or Path(summary["path"]) != session.master:
+            return None
+        self.recording, self.paused = None, False
+        problem = summary.get("error") or ""
+        session.gaps = summary["gaps"]
+        try:
+            session.finalise(summary["frames"], "partial" if problem else "complete", problem)
+        except OSError as exc:
+            message = (
+                f"The recording could not be saved ({exc.strerror or exc}). The audio is "
+                "on disk: free some space and restart to recover it."
+            )
+            self.db.log("error", message, session.label, f"{session.folder}\n{problem}")
+            raise SaveError(message) from exc
+        if problem:
+            self.db.log(
+                "error",
+                f"Recording stopped early: {problem}",
+                session.label,
+                "The audio captured before the problem has been kept.",
+            )
+        else:
+            self.db.log("info", f"Recording saved ({session.duration:.1f} s)", session.label)
+        short = summary.get("short_seconds", 0.0)
+        if not problem and short > max(1.0, session.duration * 0.005):
+            self.db.log(
+                "warning",
+                f"The recording is {short:.1f} s shorter than the time spent recording",
+                session.label,
+                "The audio driver may have dropped data without reporting it.",
+            )
+        if session.frames:
+            self._finish_in_background(session)
+        return session
+
+    def handle_event(self, event: dict[str, Any]) -> Session | None:
+        """Returns the session if the event ended a recording."""
+        kind = event["event"]
+        label = self.recording.label if self.recording else ""
+        if kind == "record_failed":
+            return self._close_recording(event)
+        if kind == "overrun":
+            self.db.log(
+                "warning",
+                "Audio was lost: the computer could not keep up",
+                label,
+                f"At frame {event['frame']}, {event['lost_frames']} frames not buffered",
+            )
+        elif kind == "input_lost":
+            self.db.log("error", "The input device stopped delivering audio", label)
+        elif kind == "playback_error":
+            self.db.log("error", "Playback failed", detail=event["message"])
+        elif kind == "engine_exited":
+            self.db.log("error", "The audio engine stopped unexpectedly", label)
+            self.recording, self.paused = None, False
+        return None
+
+    def _finish_in_background(self, session: Session) -> str:
+        def work(job: JobContext) -> str:
+            digest = sha256_file(session.master, lambda f: job.progress(f * 0.6, "Checksum"))
+            peaks.load_or_compute(session.master, lambda f: job.progress(0.6 + f * 0.4, "Waveform"))
+            session.store_checksum(digest)
+            return "Master checksummed and waveform ready"
+
+        return self.jobs.submit("Prepare recording", session.label, work)
+
+    # -- review and export ------------------------------------------------
+
+    def analyse_splits(
+        self, session: Session, on_found: Callable[[str, list[silence.Suggestion]], None]
+    ) -> str:
+        """Look for quiet gaps in the background. ``on_found`` runs on a worker thread."""
+        master, session_id = session.master, session.id
+        threshold = self.settings.silence_threshold_db
+        min_gap = self.settings.silence_min_gap
+
+        def work(job: JobContext) -> str:
+            found = silence.suggest(master, threshold, min_gap, progress=job.progress)
+            on_found(session_id, found)
+            return f"Silence analysis found {len(found)} quiet gaps"
+
+        return self.jobs.submit("Find track gaps", session.label, work)
+
+    def apply_suggestions(self, session: Session, found: list[silence.Suggestion]) -> int:
+        """Add suggested boundaries, leaving existing ones (and their names) alone."""
+        near = session.samplerate * 5
+        added = 0
+        for item in found:
+            if any(abs(item.frame - s.start) < near for s in session.segments[1:]):
+                continue
+            if session.add_split(item.frame, "silence", item.confidence, item.evidence) is not None:
+                added += 1
+        session.save()
+        return added
+
+    def export_plan(self, session: Session) -> list[export.PlannedTrack]:
+        return export.plan(
+            session,
+            self.settings.exports_dir,
+            self.settings.naming_template,
+            self.settings.export_format,
+        )
+
+    def export_session(self, session: Session) -> str:
+        if self.recording and self.recording.id == session.id:
+            raise RuntimeError("stop the recording before exporting it")
+        previous = self._exports.get(session.id)
+        if previous and not self.jobs.is_done(previous):
+            raise RuntimeError("this recording is already being exported")
+        snapshot = Session.load(session.folder)
+        self.export_plan(snapshot)  # report naming or selection problems straight away
+        destination = self.settings.exports_dir
+        template = self.settings.naming_template
+        fmt = self.settings.export_format
+
+        def work(job: JobContext) -> str:
+            if not snapshot.master_sha256:
+                snapshot.store_checksum(sha256_file(snapshot.master))
+            # Chosen now, so exports queued earlier are already on disk.
+            tracks = export.plan(snapshot, destination, template, fmt)
+            report = export.run(snapshot, tracks, fmt, job.progress)
+            for item in report["tracks"]:
+                info = scanner.read_info(Path(item["file"]))
+                self.db.upsert_file(
+                    **info, source_format=snapshot.source_format, session_id=snapshot.id
+                )
+            if snapshot.gaps:
+                job.warn("The master has capture gaps; see the activity log")
+            return f"Exported and verified {len(tracks)} tracks"
+
+        job_id = self.jobs.submit("Export", snapshot.label, work, lane="export")
+        self._exports[session.id] = job_id
+        return job_id
+
+    def scan_folder(self, folder: Path) -> str:
+        def work(job: JobContext) -> str:
+            added, failed = scanner.scan(self.db, folder, job.progress)
+            for message in failed:
+                job.warn(message)
+            return f"Library scan found {added} files"
+
+        return self.jobs.submit("Library scan", str(folder), work)
+
+    def shutdown(self) -> None:
+        if self.recording:
+            self.stop_recording()
+        self.jobs.shutdown()

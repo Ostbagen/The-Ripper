@@ -1,0 +1,67 @@
+"""User settings stored as JSON in the platform's configuration folder."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+
+from ripper.storage.naming import DEFAULT_TEMPLATE
+
+
+def config_dir() -> Path:
+    if override := os.environ.get("RIPPER_HOME"):
+        return Path(override)
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA", Path.home() / "AppData/Roaming"))
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library/Application Support"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return base / "the-ripper"
+
+
+def _default_root() -> str:
+    return str(Path.home() / "Music" / "The Ripper")
+
+
+@dataclass
+class Settings:
+    library_root: str = field(default_factory=_default_root)
+    input_device: str = ""  # "name|host API"; indexes change between runs
+    output_device: str = ""
+    samplerate: int = 44100
+    sample_format: str = "int24"
+    channels: int = 2
+    export_format: str = "flac"
+    naming_template: str = DEFAULT_TEMPLATE
+    silence_threshold_db: float = -45.0
+    silence_min_gap: float = 1.5
+    volume: float = 0.8
+
+    @property
+    def sessions_dir(self) -> Path:
+        return Path(self.library_root) / "Sessions"
+
+    @property
+    def exports_dir(self) -> Path:
+        return Path(self.library_root) / "Library"
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> Settings:
+        path = path or config_dir() / "settings.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return cls()
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+    def save(self, path: Path | None = None) -> None:
+        path = path or config_dir() / "settings.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+        os.replace(temp, path)
