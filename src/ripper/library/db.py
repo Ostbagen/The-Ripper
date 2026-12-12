@@ -5,6 +5,8 @@ Recording sessions are *not* duplicated here; their folders are authoritative.
 
 from __future__ import annotations
 
+import os
+import shutil
 import sqlite3
 import sys
 import threading
@@ -33,6 +35,24 @@ MIGRATIONS = [
         task_id TEXT
     );
     """,
+    # 2: release choices (what the user accepted or rejected), cached lyrics, richer files
+    """
+    CREATE TABLE release_choices (
+        query_key TEXT NOT NULL, release_mbid TEXT NOT NULL,
+        verdict TEXT NOT NULL CHECK (verdict IN ('chosen', 'rejected')),
+        at TEXT NOT NULL, PRIMARY KEY (query_key, release_mbid)
+    );
+    CREATE TABLE lyrics (
+        path TEXT PRIMARY KEY, provider TEXT NOT NULL, kind TEXT NOT NULL,
+        text TEXT NOT NULL, language TEXT NOT NULL DEFAULT '',
+        retrieved_at TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
+    );
+    ALTER TABLE files ADD COLUMN album_artist TEXT NOT NULL DEFAULT '';
+    ALTER TABLE files ADD COLUMN year TEXT NOT NULL DEFAULT '';
+    ALTER TABLE files ADD COLUMN release_mbid TEXT NOT NULL DEFAULT '';
+    ALTER TABLE files ADD COLUMN recording_mbid TEXT NOT NULL DEFAULT '';
+    ALTER TABLE files ADD COLUMN cover TEXT NOT NULL DEFAULT '';
+    """,
 ]
 
 
@@ -46,6 +66,7 @@ class Database:
         self._lock = threading.RLock()
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
+        self._path = Path(path)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._migrate()
 
@@ -53,6 +74,10 @@ class Database:
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
         if version > len(MIGRATIONS):
             raise RuntimeError("the library was created by a newer version of The Ripper")
+        if 0 < version < len(MIGRATIONS):  # keep a copy before changing an existing library
+            backup = self._path.with_name(f"{self._path.name}.bak-v{version}")
+            if not backup.exists():
+                shutil.copy2(self._path, backup)
         for number, script in enumerate(MIGRATIONS[version:], version + 1):
             self._db.executescript(f"BEGIN;{script}PRAGMA user_version={number};COMMIT;")
 
@@ -96,17 +121,54 @@ class Database:
         row.setdefault("added", now())
         row.setdefault("source_format", "unknown")
         row.setdefault("session_id", None)
+        for name in ("album_artist", "year", "release_mbid", "recording_mbid", "cover"):
+            row.setdefault(name, "")
         # A rescan refreshes what the file says; where it came from is kept.
         self.execute(
             "INSERT INTO files (path, title, artist, album, track, duration, samplerate, "
-            "channels, codec, source_format, session_id, added) VALUES (:path, :title, "
+            "channels, codec, source_format, session_id, added, album_artist, year, "
+            "release_mbid, recording_mbid, cover) VALUES (:path, :title, "
             ":artist, :album, :track, :duration, :samplerate, :channels, :codec, "
-            ":source_format, :session_id, :added) ON CONFLICT(path) DO UPDATE SET "
+            ":source_format, :session_id, :added, :album_artist, :year, :release_mbid, "
+            ":recording_mbid, :cover) ON CONFLICT(path) DO UPDATE SET "
             "title=excluded.title, artist=excluded.artist, album=excluded.album, "
             "track=excluded.track, duration=excluded.duration, "
-            "samplerate=excluded.samplerate, channels=excluded.channels, codec=excluded.codec",
+            "samplerate=excluded.samplerate, channels=excluded.channels, codec=excluded.codec, "
+            "album_artist=excluded.album_artist, year=excluded.year, "
+            "release_mbid=excluded.release_mbid, recording_mbid=excluded.recording_mbid, "
+            "cover=excluded.cover",
             row,
         )
+
+    def record_choice(self, query_key: str, release_mbid: str, verdict: str) -> None:
+        self.execute(
+            "INSERT INTO release_choices (query_key, release_mbid, verdict, at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(query_key, release_mbid) DO UPDATE SET "
+            "verdict=excluded.verdict, at=excluded.at",
+            (query_key, release_mbid, verdict, now()),
+        )
+
+    def choices(self, query_key: str) -> tuple[set[str], set[str]]:
+        rows = self.execute(
+            "SELECT release_mbid, verdict FROM release_choices WHERE query_key = ?",
+            (query_key,),
+        )
+        return (
+            {r["release_mbid"] for r in rows if r["verdict"] == "chosen"},
+            {r["release_mbid"] for r in rows if r["verdict"] == "rejected"},
+        )
+
+    def remove_files(self, paths: list[str]) -> None:
+        for path in paths:
+            self.execute("DELETE FROM files WHERE path = ?", (path,))
+
+    def files_under(self, folder: str) -> list[str]:
+        prefix = folder.rstrip("/\\") + os.sep
+        return [
+            r["path"]
+            for r in self.execute("SELECT path FROM files")
+            if r["path"].startswith(prefix)
+        ]
 
     def files(self, search: str = "") -> list[sqlite3.Row]:
         like = f"%{search}%"

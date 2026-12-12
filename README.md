@@ -90,3 +90,9 @@ LP side or longer, and unplugging a real device.
 - No installer.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PLAN.md](docs/PLAN.md).
+
+## Status notes
+- Input monitoring is tested with the fake backend only, not on real hardware.
+- A 10-minute 48 kHz loopback soak (`scripts/soak.py`) once reported 4 discontinuities that a 3-minute run did not reproduce; under investigation (the PulseAudio null sink is known to be lossy).
+- Windows/macOS support is unverified until CI has run.
+- Online metadata: see `docs/PROVIDERS.md`.

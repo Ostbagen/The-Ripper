@@ -76,3 +76,28 @@ def test_record_split_export_play(tmp_path, monkeypatch):
         window.close()
         for client in clients:
             client.close()
+
+
+def test_monitor_toggle(tmp_path, monkeypatch):
+    monkeypatch.setenv("RIPPER_AUDIO_BACKEND", "fake")
+    monkeypatch.setenv("RIPPER_HOME", str(tmp_path / "config"))
+    from ripper.ui.app import build
+
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    window, clients = build(Settings(library_root=str(tmp_path / "lib"), samplerate=48000))
+    try:
+        window.start()
+        page = window.recording
+        problems = []
+        page.problem.connect(problems.append)
+        page.monitor_box.setChecked(True)
+        assert not page.monitor_box.isChecked() and "Enable an input" in problems[0]
+        page.open_input()
+        page.monitor_box.setChecked(True)
+        assert page.monitor_box.isChecked() and "ms delay" in page.monitor_info.text()
+        page.monitor_box.setChecked(False)
+        assert page.monitor_info.text() == ""
+    finally:
+        window.close()
+        for client in clients:
+            client.close()

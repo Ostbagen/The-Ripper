@@ -8,6 +8,7 @@ from typing import Any
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFormLayout,
     QHBoxLayout,
@@ -36,6 +37,7 @@ class RecordingPage(QWidget):
         self.check = InputCheck()
         self.open_channels = 0
         self._devices: list[dict[str, Any]] = []
+        self._outputs: list[dict[str, Any]] = []
         settings = coordinator.settings
 
         self.device = QComboBox()
@@ -67,6 +69,23 @@ class RecordingPage(QWidget):
         top.addWidget(self.channels)
         top.addWidget(self.open_button)
         top.addWidget(self.refresh_button)
+
+        self.monitor_box = QCheckBox("Monitor input")
+        self.monitor_box.setAccessibleName("Monitor the input through an output device")
+        self.monitor_box.setToolTip(
+            "Listen to the input while recording. Use headphones: speakers near the "
+            "source can cause feedback."
+        )
+        self.monitor_box.toggled.connect(self._monitor_toggled)
+        self.monitor_out = QComboBox()
+        self.monitor_out.setAccessibleName("Monitoring output device")
+        self.monitor_out.setMaximumWidth(260)
+        self.monitor_out.activated.connect(lambda *_: self._monitor_changed())
+        self.monitor_info = label("", "muted")
+        monitor_row = QHBoxLayout()
+        monitor_row.addWidget(self.monitor_box)
+        monitor_row.addWidget(self.monitor_out)
+        monitor_row.addWidget(self.monitor_info, 1)
 
         self.meter = LevelMeter()
         self.wave = LiveWaveform()
@@ -105,6 +124,7 @@ class RecordingPage(QWidget):
         layout.addWidget(label("Recording studio", "heading"))
         layout.addLayout(top)
         layout.addWidget(self.meter)
+        layout.addLayout(monitor_row)
         layout.addWidget(self.warnings)
         layout.addWidget(self.timer)
         layout.addWidget(self.info)
@@ -121,6 +141,11 @@ class RecordingPage(QWidget):
             self.problem.emit(f"Could not list audio devices: {exc}")
             return []
         self._devices = [d for d in devices if d["inputs"]]
+        self._outputs = [d for d in devices if d["outputs"]]
+        self.monitor_out.clear()
+        self.monitor_out.addItem("System default output")
+        for output in self._outputs:
+            self.monitor_out.addItem(f"{output['name']} ({output['hostapi']})")
         self.device.clear()
         for device in self._devices:
             self.device.addItem(f"{device['name']} ({device['hostapi']})")
@@ -160,6 +185,36 @@ class RecordingPage(QWidget):
             QGuiApplication.restoreOverrideCursor()
         self._update_buttons()
 
+    def _monitor_device(self) -> dict[str, Any] | None:
+        index = self.monitor_out.currentIndex() - 1
+        return self._outputs[index] if index >= 0 else None
+
+    def _monitor_toggled(self, on: bool) -> None:
+        if not self.open_channels:
+            if on:
+                self.monitor_box.blockSignals(True)
+                self.monitor_box.setChecked(False)
+                self.monitor_box.blockSignals(False)
+                self.problem.emit("Enable an input before monitoring.")
+            return
+        try:
+            if on:
+                latency = self.core.start_monitor(self._monitor_device())
+                self.monitor_info.setText(f"Monitoring, about {latency * 1000:.0f} ms delay")
+            else:
+                self.core.stop_monitor()
+                self.monitor_info.setText("")
+        except EngineError as exc:
+            self.monitor_box.blockSignals(True)
+            self.monitor_box.setChecked(False)
+            self.monitor_box.blockSignals(False)
+            self.monitor_info.setText("")
+            self.problem.emit(f"Monitoring failed: {exc}")
+
+    def _monitor_changed(self) -> None:
+        if self.monitor_box.isChecked():
+            self._monitor_toggled(True)
+
     def close_input(self) -> None:
         if self.core.recording or not self.open_channels:
             return
@@ -169,6 +224,10 @@ class RecordingPage(QWidget):
 
     def input_lost(self, message: str) -> None:
         self.open_channels = 0
+        self.monitor_box.blockSignals(True)
+        self.monitor_box.setChecked(False)
+        self.monitor_box.blockSignals(False)
+        self.monitor_info.setText("")
         self.meter.reset()
         self.warnings.setText("")
         self.info.setText(message)

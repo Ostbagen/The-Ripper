@@ -18,6 +18,7 @@ import numpy as np
 from ripper import wav
 from ripper.engine.backends import AudioBackend, Stream
 from ripper.engine.levels import measure, to_float
+from ripper.engine.monitor import Monitor
 from ripper.engine.ringbuffer import RingBuffer
 from ripper.filelock import FileLock
 from ripper.wav import SAMPLE_BYTES, WavWriter
@@ -53,6 +54,7 @@ class Recorder:
         self._latency = 0.0
         self._active_since = 0.0
         self._active_seconds = 0.0
+        self._monitor: Monitor | None = None
 
     @property
     def is_recording(self) -> bool:
@@ -95,7 +97,33 @@ class Recorder:
         self._latency = stream.latency
         return {"latency": stream.latency}
 
+    def monitor_start(self, device: int | None = None, volume: float = 1.0) -> dict[str, Any]:
+        with self._lock:
+            if self._stream is None or self._format is None:
+                raise RuntimeError("enable the input first")
+            self.monitor_stop()
+            rate, channels, _ = self._format
+            monitor = Monitor(self._backend, device, rate, channels, self._latency)
+            monitor.volume = max(0.0, min(1.0, volume))
+            self._monitor = monitor
+            return {"latency": monitor.latency}
+
+    def monitor_stop(self) -> None:
+        with self._lock:
+            monitor, self._monitor = self._monitor, None
+        if monitor is not None:
+            with contextlib.suppress(Exception):
+                monitor.close()
+
+    def monitor_volume(self, volume: float) -> None:
+        if self._monitor:
+            self._monitor.volume = max(0.0, min(1.0, volume))
+
+    def monitor_latency(self) -> float | None:
+        return self._monitor.latency if self._monitor else None
+
     def close(self) -> None:
+        self.monitor_stop()
         if self.is_recording:
             self.stop()
         stream, self._stream = self._stream, None
@@ -244,7 +272,10 @@ class Recorder:
                 self._writer.write(data)
             except OSError as exc:
                 self._fail(f"writing to disk failed: {exc.strerror or exc}")
-        return to_float(data, sample_format, channels)
+        block = to_float(data, sample_format, channels)
+        if self._monitor is not None:
+            self._monitor.feed(block)
+        return block
 
     def _check_gaps(self) -> None:
         lost, overflows = self._lost_frames, self._overflows
@@ -298,6 +329,7 @@ class Recorder:
                         "frames": frames,
                         "seconds": frames / samplerate,
                         "state": state,
+                        "monitor_latency": self.monitor_latency(),
                     }
                 )
             if self._first_audio.is_set() and now - self._last_callback > STALL_SECONDS:

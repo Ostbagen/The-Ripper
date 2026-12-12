@@ -154,3 +154,51 @@ def test_playback_region_seek_pause_and_finish(engine, make_session):
     assert status["state"] == "playing"
     assert engine.client.request("play_seek", frame=100_000)["frame"] >= 99_000
     engine.client.request("play_stop")
+
+
+def test_monitoring_plays_the_input_without_touching_the_recording(tmp_path):
+    import numpy as np
+
+    from ripper.engine.backends import FakeBackend
+    from ripper.engine.capture import Recorder
+
+    heard = bytearray()
+
+    class Listening(FakeBackend):
+        def open_output(self, device, samplerate, channels, callback):
+            from ripper.engine.backends import _ThreadStream
+
+            def tick(frames):
+                out = bytearray(frames * channels * 4)
+                callback(out, frames)
+                heard.extend(out)
+
+            return _ThreadStream(samplerate, tick)
+
+    recorder = Recorder(Listening(), lambda e: None)
+    recorder.open(0, 48000, 2, "int24")
+    recorder.start(str(tmp_path / "m.wav"))
+    info = recorder.monitor_start(None, 0.5)
+    assert 0 < info["latency"] < 0.2
+    time.sleep(1.0)
+    recorder.monitor_stop()
+    recorder.stop()
+    recorder.close()
+    samples = np.frombuffer(bytes(heard), np.float32)
+    assert np.abs(samples).max() == pytest.approx(0.25, abs=0.01), "volume applies, tone is audible"
+    assert (np.abs(samples) > 0.01).sum() > 20000
+    audio = sf.read(tmp_path / "m.wav")[0]
+    assert np.abs(audio).max() == pytest.approx(0.5, abs=0.001), "the master is not scaled"
+
+
+def test_monitor_needs_an_open_input():
+    harness = Harness()
+    try:
+        with pytest.raises(EngineError, match="enable the input first"):
+            harness.client.request("monitor_start")
+        harness.open()
+        assert harness.client.request("monitor_start")["latency"] > 0
+        assert harness.wait_for("meter", where=lambda e: e["monitor_latency"])["monitor_latency"]
+        harness.client.request("monitor_stop")
+    finally:
+        harness.client.close()

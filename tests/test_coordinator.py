@@ -106,3 +106,20 @@ def test_job_failure_cancel_and_restart(tmp_path):
     assert db.execute("SELECT message FROM tasks WHERE id=?", (failed,))[0][0].startswith(
         "Interrupted"
     )
+
+
+def test_rescan_forgets_deleted_files_but_never_deletes_any(app, tmp_path):
+    import numpy as np
+
+    folder = tmp_path / "music"
+    folder.mkdir()
+    for name in ("a", "b"):
+        sf.write(folder / f"{name}.flac", np.zeros((4800, 2)), 48000, "PCM_16")
+    app.scan_folder(folder)
+    finish_jobs(app)
+    assert len(app.db.files()) == 2
+    (folder / "a.flac").unlink()
+    app.scan_folder(folder)
+    finish_jobs(app)
+    assert [r["title"] for r in app.db.files()] == ["b"]
+    assert (folder / "b.flac").exists()
