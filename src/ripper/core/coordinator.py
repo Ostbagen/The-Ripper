@@ -17,8 +17,9 @@ from ripper.analysis import peaks, silence
 from ripper.core.jobs import JobContext, JobRunner
 from ripper.core.settings import Settings, config_dir
 from ripper.engine.client import EngineError, EngineTimeout
-from ripper.intelligence import matching
+from ripper.intelligence import lyrics, matching
 from ripper.intelligence.coverart import CoverArtArchive
+from ripper.intelligence.lyrics import Lrclib
 from ripper.intelligence.models import ArtworkFile, ArtworkImage, ReleaseInfo
 from ripper.intelligence.musicbrainz import MusicBrainz
 from ripper.library import scanner
@@ -49,6 +50,7 @@ class Providers:
     client: HttpClient
     musicbrainz: MusicBrainz
     artwork: CoverArtArchive
+    lyrics: Lrclib | None = None
 
 
 class SaveError(RuntimeError):
@@ -145,13 +147,19 @@ class Coordinator:
             raise ProviderDisabled("MusicBrainz lookups are switched off in Settings.")
         if kind == "artwork" and not s.artwork_enabled:
             raise ProviderDisabled("Artwork downloads are switched off in Settings.")
+        if kind == "lyrics" and not s.online_lyrics_enabled:
+            raise ProviderDisabled(
+                "Online lyrics are switched off. Turn them on in Settings if you want lookups."
+            )
         agent = f"The Ripper/{__version__} ( {s.contact.strip() or REPO_URL} )"
         if not self._injected and (
             self._providers is None or self._providers.client.user_agent != agent
         ):
             client = HttpClient(agent)
             cache = Cache(self.cache_dir / "providers")
-            self._providers = Providers(client, MusicBrainz(client, cache), CoverArtArchive(client))
+            self._providers = Providers(
+                client, MusicBrainz(client, cache), CoverArtArchive(client), Lrclib(client, cache)
+            )
         providers = self._providers
         assert providers is not None
         providers.client.offline = s.offline_mode
@@ -244,6 +252,48 @@ class Coordinator:
             return f"Downloaded artwork ({file.width} x {file.height})"
 
         return self.jobs.submit("Download artwork", label, work)
+
+    # -- lyrics -----------------------------------------------------------
+
+    def local_lyrics(self, path: Path) -> lyrics.Found | None:
+        """Lyrics stored with the file, else a copy kept from an earlier online lookup."""
+        found = lyrics.find_local(path)
+        if found:
+            return found
+        row = self.db.cached_lyrics(str(path))
+        if row:
+            return lyrics.Found(row["provider"], row["text"], row["kind"] == "synced")
+        return None
+
+    def find_lyrics(
+        self,
+        path: Path,
+        title: str,
+        artist: str,
+        album: str,
+        duration: float,
+        on_result: Callable[[str, lyrics.Found | None], None],
+    ) -> str:
+        """Ask LRCLIB for one track, in the background. Only when you switched it on."""
+        providers = self.providers("lyrics")
+        service = providers.lyrics
+        if service is None:
+            raise ProviderDisabled("No lyrics provider is available.")
+
+        def work(job: JobContext) -> str:
+            job.progress(0.1, "Asking LRCLIB")
+            result = service.get(title, artist, album, duration, job.cancelled)
+            if result is None:
+                on_result(str(path), None)
+                return "No lyrics found"
+            found = lyrics.Found(result.provider, result.text, result.synced)
+            self.db.save_lyrics(
+                str(path), result.provider, "synced" if result.synced else "plain", result.text
+            )
+            on_result(str(path), found)
+            return "Found synced lyrics" if result.synced else "Found plain lyrics"
+
+        return self.jobs.submit("Find lyrics", title or path.name, work)
 
     def seconds_of_space(self, channels: int) -> float:
         root = Path(self.settings.library_root)

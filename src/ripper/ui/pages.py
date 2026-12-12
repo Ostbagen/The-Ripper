@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from ripper.core.coordinator import Coordinator
 from ripper.core.playqueue import REPEAT_MODES, QueueItem
 from ripper.storage import naming
+from ripper.ui.lyricspanel import LyricsPanel
 from ripper.ui.playback import PlayerBar
 from ripper.ui.widgets import button, clock, label, table
 
@@ -80,6 +81,8 @@ class LibraryPage(QWidget):
         right.addWidget(self.queue, 1)
         right.addLayout(modes)
         right.addLayout(edit)
+        self.lyrics = LyricsPanel(coordinator, player)
+        right.addWidget(self.lyrics, 1)
 
         body = QHBoxLayout()
         body.addLayout(left, 3)
@@ -250,22 +253,28 @@ class SettingsPage(QWidget):
         self.offline = QCheckBox("Offline mode: never connect to the internet")
         self.musicbrainz = QCheckBox("Allow MusicBrainz lookups (sends album and artist names)")
         self.artwork = QCheckBox("Allow cover art downloads (Cover Art Archive)")
+        self.online_lyrics = QCheckBox(
+            "Allow online lyrics lookups (LRCLIB). Lyrics are copyrighted: your responsibility"
+        )
         self.contact = QLineEdit(placeholderText="Optional email or web address")
         self.contact.setAccessibleName("Contact for the User-Agent")
         form.addRow("Network", self.offline)
         form.addRow("", self.musicbrainz)
         form.addRow("", self.artwork)
+        form.addRow("", self.online_lyrics)
         form.addRow("Contact", self.contact)
         layout = QVBoxLayout(self)
         layout.addWidget(label("Settings", "heading"))
         layout.addLayout(form)
         layout.addWidget(button("Save settings", self.save, "primary"))
         note = label(
-            "Your audio never leaves this computer. A lookup only happens when you press "
-            "Search in Find release, and sends the album, artist, barcode or catalogue "
-            "number and track counts and lengths to MusicBrainz. The contact address, if "
-            "given, is added to the program's identification so MusicBrainz can reach "
-            "you. Capture, playback and export work with no network at all.",
+            "Your audio never leaves this computer. A lookup happens only when you press "
+            "Search in Find release, Find cover art or Find lyrics online. Release searches "
+            "send the album, artist, barcode or catalogue number to MusicBrainz and then read "
+            "releases' track lists; lyrics lookups send the title, artist, album and length "
+            "to LRCLIB. The contact address, if given, is added to the program's "
+            "identification so the service can reach you. Capture, playback and export work "
+            "with no network at all.",
             "muted",
         )
         note.setWordWrap(True)
@@ -279,6 +288,7 @@ class SettingsPage(QWidget):
         self.offline.setChecked(s.offline_mode)
         self.musicbrainz.setChecked(s.musicbrainz_enabled)
         self.artwork.setChecked(s.artwork_enabled)
+        self.online_lyrics.setChecked(s.online_lyrics_enabled)
         self.contact.setText(s.contact)
         super().showEvent(event)
 
@@ -317,6 +327,7 @@ class SettingsPage(QWidget):
         s.offline_mode = self.offline.isChecked()
         s.musicbrainz_enabled = self.musicbrainz.isChecked()
         s.artwork_enabled = self.artwork.isChecked()
+        s.online_lyrics_enabled = self.online_lyrics.isChecked()
         s.contact = self.contact.text().strip()
         s.save()
         self.saved.emit()

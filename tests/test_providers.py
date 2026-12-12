@@ -366,3 +366,66 @@ def test_cover_art_listing_and_download(server, tmp_path):
     with pytest.raises(Refused):
         caa.fetch(server.url + "/evil", tmp_path / "art")
     assert len(list((tmp_path / "art").iterdir())) == 1
+
+
+# -- export with release data and a cover -------------------------------------
+
+
+def test_flac_export_carries_the_release_tags_and_cover(make_session, tmp_path):
+    import soundfile as sf
+
+    from ripper.storage import export, flactags
+
+    session = make_side(make_session)
+    match = best_match()
+    metadata.apply(session, match)
+    cover = tmp_path / "cover.png"
+    cover.write_bytes(png(600, 600))
+    session.artwork = {"path": str(cover), "provider": "coverartarchive"}
+    session.save()
+    plan = export.plan(session, tmp_path / "lib", "{track:02d} {title}", "flac")
+    report = export.run(session, plan, "flac")
+    assert not report.get("warnings")
+    first = plan[0].path
+    tags, pictures = flactags.read(first)
+    assert tags["MUSICBRAINZ_ALBUMID"] == ["m1"]
+    assert tags["MUSICBRAINZ_TRACKID"][0].endswith("000000000002")
+    assert tags["ALBUMARTIST"] == ["The Test Band"] and tags["TRACKTOTAL"] == ["5"]
+    assert tags["LABEL"] == ["Test Records"] and tags["BARCODE"] == ["5012345678900"]
+    assert len(pictures) == 1 and (pictures[0].width, pictures[0].height) == (600, 600)
+    assert (first.parent / "cover.png").read_bytes() == cover.read_bytes()
+    assert sf.info(first).frames > 0
+    assert report["release"]["mbid"] == "m1" and report["artwork"]["provider"] == "coverartarchive"
+
+
+def test_a_missing_cover_is_a_warning_not_a_failure(make_session, tmp_path):
+    from ripper.storage import export
+
+    session = make_side(make_session)
+    session.artwork = {"path": str(tmp_path / "gone.png")}
+    plan = export.plan(session, tmp_path / "lib", "{track:02d}", "flac")
+    report = export.run(session, plan, "flac")
+    assert any("cover" in w for w in report["warnings"])
+    assert all(t.path.exists() for t in plan)
+
+
+def test_library_migration_keeps_a_backup(tmp_path):
+    import sqlite3
+
+    from ripper.library.db import MIGRATIONS, Database
+
+    path = tmp_path / "lib.sqlite"
+    old = sqlite3.connect(path)
+    old.executescript(MIGRATIONS[0] + "PRAGMA user_version=1;")
+    old.execute(
+        "INSERT INTO events (time, level, subject, message) VALUES ('t', 'info', '', 'old row')"
+    )
+    old.commit()
+    old.close()
+    db = Database(path)
+    assert (tmp_path / "lib.sqlite.bak-v1").exists()
+    assert any(e["message"] == "old row" for e in db.events())
+    db.record_choice("k", "mbid", "chosen")
+    assert db.choices("k")[0] == {"mbid"}
+    db.close()
+    sqlite3.connect(tmp_path / "lib.sqlite.bak-v1").execute("SELECT * FROM events").fetchall()

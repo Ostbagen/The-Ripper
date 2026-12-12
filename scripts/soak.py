@@ -42,7 +42,14 @@ def main() -> int:
                 tone = (0.4 * np.sin(2 * np.pi * FREQUENCY * t)).astype("float32")
                 out.write(np.stack([tone, tone], axis=1))
         events: list[str] = []
-        client = EngineClient(lambda e: events.append(e["event"]))
+        last_status: dict = {}
+
+        def on_event(event: dict) -> None:
+            events.append(event["event"])
+            if event["event"] == "position" and event.get("path"):
+                last_status.update(event)
+
+        client = EngineClient(on_event)
         client.request(
             "input_open", device=None, samplerate=rate, channels=2, sample_format="int24"
         )
@@ -82,6 +89,10 @@ def main() -> int:
         )
         if where:
             print(f"discontinuities at (s into recording): {where[:20]}")
+        print(
+            f"playback: buffer underruns {last_status.get('underruns')}, "
+            f"device-flagged callbacks {last_status.get('device_flags')}"
+        )
         kinds = {k: events.count(k) for k in sorted(set(events)) if k != "meter"}
         print(f"engine events other than meters: {kinds}")
         if breaks:

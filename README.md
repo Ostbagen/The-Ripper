@@ -93,6 +93,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PLAN.md](docs/PLAN.md
 
 ## Status notes
 - Input monitoring is tested with the fake backend only, not on real hardware.
-- A 10-minute 48 kHz loopback soak (`scripts/soak.py`) once reported 4 discontinuities that a 3-minute run did not reproduce; under investigation (the PulseAudio null sink is known to be lossy).
+- Long soak (`scripts/soak.py 10 48000`): two of three 10-minute runs showed two ~9 ms silent glitches in the test loopback; a third passed clean. An independent recorder (`parecord`) captured the same glitch at the same moment, so it happens before capture (PulseAudio null sink or playback side of the loopback), not in the Ripper's recorder. The playback side now counts buffer underruns and device-flagged callbacks to help pin it down. A real loopback cable has not been tested.
 - Windows/macOS support is unverified until CI has run.
 - Online metadata: see `docs/PROVIDERS.md`.
+- Lyrics (LRC, embedded, sidecar; online LRCLIB is opt-in, off by default) and the beets bridge (`ripper.core.beets`, no UI) are tested against local fixtures and a stub only.

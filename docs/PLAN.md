@@ -36,6 +36,11 @@ screen, and offer beets later as an optional external tool for organising an exi
 collection. beets' import is built around its own command line and database, so making
 it the core would create two sources of truth.
 
+Decision (12 Dec 2026): MusicBrainz is queried directly (done). beets stays optional and
+external. `ripper.core.beets` can find `beet`, preview an import (`beet import --pretend`)
+and run a quiet import that does not copy files or write tags unless asked. It was written
+from beets' CLI reference and tested only against a stub script, and it has no UI yet.
+
 ## Licences to settle
 
 The repository has no licence yet. PySide6 and libsndfile are LGPL and PortAudio is
@@ -47,14 +52,17 @@ licence the project can use.
 | Phase | Content | Done when |
 | --- | --- | --- |
 | 1 Foundation (mostly built) | Capture, sessions, markers, export, player, activity log | One LP side recorded and exported on your own hardware with no gaps |
-| 2 Library intelligence | MusicBrainz matching, artwork, tag writing, local lyrics | An album is matched, corrected by hand, and the correction survives a rescan |
+| 2 Library intelligence (built; provider code not live-verified) | MusicBrainz matching, artwork, FLAC tag writing, local lyrics | An album is matched, corrected by hand, and the correction survives a rescan |
 | 3 Recognition and splitting | Whole-track recognition, better boundary proposals | Low-confidence matches are never applied by themselves |
 | 4 Restoration lab | Rumble, click, hum, hiss modules; A/B; reports | Each module passes tests on synthetic defects; bypass is bit-exact |
 | 5 Live processing | Playback DSP, assisted source classification | Switching modules causes no clicks or dropouts |
 | 6 Release | Installers, signing, accessibility, backup | Clean install works on each supported system |
 
-Still open in phase 1: Windows and macOS testing, input monitoring, long-recording
-stress test, installer.
+Still open in phase 1: Windows and macOS testing (CI is configured, results unknown), input
+monitoring on real hardware, an installer, and a clean 10-minute soak (see README).
+
+Still open in phase 2: run the providers against the live services (the development sandbox
+could not reach them), tag writing for MP3/other formats, and lyrics (below).
 
 ## Questions for the owner
 

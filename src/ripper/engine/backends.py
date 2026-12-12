@@ -48,9 +48,15 @@ class AudioBackend(Protocol):
 
 
 class _PortAudioStream:
-    def __init__(self, stream) -> None:
+    def __init__(self, stream, flags: list[int] | None = None) -> None:
         self._stream = stream
         self.latency = float(stream.latency)
+        self._flags = flags if flags is not None else [0]
+
+    @property
+    def flagged(self) -> int:
+        """Callbacks PortAudio reported as late or under/overflowing."""
+        return self._flags[0]
 
     def start(self) -> None:
         self._stream.start()
@@ -120,7 +126,11 @@ class PortAudioBackend:
         )
 
     def open_output(self, device, samplerate, channels, callback) -> Stream:
-        def _callback(outdata, frames, _time, _status) -> None:
+        flags = [0]
+
+        def _callback(outdata, frames, _time, status) -> None:
+            if status:
+                flags[0] += 1
             callback(outdata, frames)
 
         return _PortAudioStream(
@@ -130,7 +140,8 @@ class PortAudioBackend:
                 channels=channels,
                 dtype="float32",
                 callback=_callback,
-            )
+            ),
+            flags,
         )
 
 

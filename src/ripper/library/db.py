@@ -140,6 +140,17 @@ class Database:
             row,
         )
 
+    def save_lyrics(self, path: str, provider: str, kind: str, text: str) -> None:
+        self.execute(
+            "INSERT OR REPLACE INTO lyrics (path, provider, kind, text, retrieved_at, status) "
+            "VALUES (?, ?, ?, ?, ?, 'ok')",
+            (path, provider, kind, text, now()),
+        )
+
+    def cached_lyrics(self, path: str) -> sqlite3.Row | None:
+        rows = self.execute("SELECT * FROM lyrics WHERE path=? AND status='ok'", (path,))
+        return rows[0] if rows else None
+
     def record_choice(self, query_key: str, release_mbid: str, verdict: str) -> None:
         self.execute(
             "INSERT INTO release_choices (query_key, release_mbid, verdict, at) "
@@ -169,6 +180,10 @@ class Database:
             for r in self.execute("SELECT path FROM files")
             if r["path"].startswith(prefix)
         ]
+
+    def file(self, path: str) -> sqlite3.Row | None:
+        rows = self.execute("SELECT * FROM files WHERE path=?", (path,))
+        return rows[0] if rows else None
 
     def files(self, search: str = "") -> list[sqlite3.Row]:
         like = f"%{search}%"

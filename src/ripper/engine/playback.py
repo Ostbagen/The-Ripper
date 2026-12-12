@@ -52,6 +52,8 @@ class _Session:
             view[:] = bytes(len(view))
             return
         got = self.ring.read_into(view)
+        if got < len(view) and not self.eof:
+            self.player.underruns += 1  # our buffer ran dry before the file ended
         view[got:] = bytes(len(view) - got)
         self.consumed += got // self.frame_bytes
         volume = self.player.volume
@@ -109,6 +111,7 @@ class Player:
         self.emit = emit
         self.volume = 1.0
         self.paused = False
+        self.underruns = 0
         self._session: _Session | None = None
 
     def play(
@@ -145,6 +148,8 @@ class Player:
             "frames": s.end,
             "samplerate": s.samplerate,
             "channels": s.channels,
+            "underruns": self.underruns,
+            "device_flags": getattr(s.stream, "flagged", 0),
         }
 
     def pause(self) -> None:

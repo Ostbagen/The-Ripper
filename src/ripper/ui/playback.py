@@ -169,6 +169,9 @@ class PlayerBar(QFrame):
         if status := self._request("play_seek", frame=frame):
             self._show(status)
 
+    def samplerate(self) -> int:
+        return int(self._status.get("samplerate", 0))
+
     def _volume(self, value: int) -> None:
         self.core.settings.volume = value / 100
         self._request("set_volume", volume=value / 100)
