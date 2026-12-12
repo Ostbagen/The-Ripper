@@ -40,6 +40,14 @@ class Settings:
     silence_threshold_db: float = -45.0
     silence_min_gap: float = 1.5
     volume: float = 0.8
+    monitor_volume: float = 0.7
+    # Online services. Nothing is sent anywhere unless you start a lookup, and
+    # offline mode blocks all of it.
+    offline_mode: bool = False
+    contact: str = ""  # an email or web address added to the User-Agent (optional)
+    musicbrainz_enabled: bool = True
+    artwork_enabled: bool = True
+    online_lyrics_enabled: bool = False
 
     @property
     def sessions_dir(self) -> Path:

@@ -13,7 +13,7 @@ import os
 import stat
 import uuid
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 
@@ -33,7 +33,7 @@ SOURCE_FORMATS = (
 MANIFEST = "session.json"
 MASTER = "master.wav"
 CHECKSUM = "master.sha256"
-SCHEMA = 1
+SCHEMA = 2
 
 
 @dataclass
@@ -46,6 +46,10 @@ class Segment:
     confidence: str = ""
     evidence: str = ""
     edited: bool = False
+    recording_mbid: str = ""
+    track_mbid: str = ""
+    # field name -> who set it ("user" or a provider name); user entries are protected
+    provenance: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -68,6 +72,9 @@ class Session:
     frames: int = 0
     problem: str = ""
     gaps: list[dict[str, int]] = field(default_factory=list)
+    release: dict = field(default_factory=dict)  # the accepted release, with its evidence
+    artwork: dict = field(default_factory=dict)  # the chosen cover, with its provenance
+    provenance: dict[str, str] = field(default_factory=dict)
     segments: list[Segment] = field(default_factory=lambda: [Segment(0)])
 
     @property
@@ -116,8 +123,12 @@ class Session:
     def load(cls, folder: Path) -> Session:
         data = json.loads((Path(folder) / MANIFEST).read_text(encoding="utf-8"))
         data.pop("schema", None)
-        data["segments"] = [Segment(**s) for s in data["segments"]]
-        return cls(folder=Path(folder), **data)
+        known = {f.name for f in fields(Segment)}
+        data["segments"] = [
+            Segment(**{k: v for k, v in s.items() if k in known}) for s in data["segments"]
+        ]
+        own = {f.name for f in fields(cls)}
+        return cls(folder=Path(folder), **{k: v for k, v in data.items() if k in own})
 
     def save(self) -> None:
         data = asdict(self)
@@ -129,6 +140,31 @@ class Session:
             file.flush()
             os.fsync(file.fileno())
         os.replace(temp, self.folder / MANIFEST)
+
+    # -- fields and where they came from -----------------------------------
+
+    ALBUM_FIELDS = ("album", "album_artist", "year", "genre")
+    TRACK_FIELDS = ("title", "artist")
+
+    def set_album_field(self, name: str, value: str, source: str = "user") -> bool:
+        """Set a release-level field; returns True if it changed. A user edit locks the field."""
+        if name not in self.ALBUM_FIELDS:
+            raise ValueError(f"unknown field {name}")
+        changed = getattr(self, name) != value
+        setattr(self, name, value)
+        if changed or source == "user":
+            self.provenance[name] = source
+        return changed
+
+    def set_track_field(self, index: int, name: str, value: str, source: str = "user") -> bool:
+        if name not in self.TRACK_FIELDS:
+            raise ValueError(f"unknown field {name}")
+        segment = self.segments[index]
+        changed = getattr(segment, name) != value
+        setattr(segment, name, value)
+        if changed or source == "user":
+            segment.provenance[name] = source
+        return changed
 
     # -- boundaries -------------------------------------------------------
 

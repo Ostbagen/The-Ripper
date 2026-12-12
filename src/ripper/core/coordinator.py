@@ -8,15 +8,24 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
+from ripper import __version__
 from ripper.analysis import peaks, silence
 from ripper.core.jobs import JobContext, JobRunner
-from ripper.core.settings import Settings
+from ripper.core.settings import Settings, config_dir
 from ripper.engine.client import EngineError, EngineTimeout
+from ripper.intelligence import matching
+from ripper.intelligence.coverart import CoverArtArchive
+from ripper.intelligence.models import ArtworkFile, ArtworkImage, ReleaseInfo
+from ripper.intelligence.musicbrainz import MusicBrainz
 from ripper.library import scanner
 from ripper.library.db import Database
+from ripper.net.cache import Cache
+from ripper.net.http import Cancelled as NetCancelled
+from ripper.net.http import HttpClient, NetworkError, NotFound
 from ripper.storage import export
 from ripper.storage.session import (
     Session,
@@ -27,6 +36,19 @@ from ripper.storage.session import (
 from ripper.wav import SAMPLE_BYTES
 
 MIN_FREE_BYTES = 500 * 1024 * 1024
+REPO_URL = "https://github.com/Ostbagen/The-Ripper"
+MAX_RELEASE_LOOKUPS = 6
+
+
+class ProviderDisabled(RuntimeError):
+    """An online lookup was asked for but is switched off. The message says how to enable it."""
+
+
+@dataclass
+class Providers:
+    client: HttpClient
+    musicbrainz: MusicBrainz
+    artwork: CoverArtArchive
 
 
 class SaveError(RuntimeError):
@@ -43,8 +65,16 @@ def device_key(device: dict[str, Any]) -> str:
 
 class Coordinator:
     def __init__(
-        self, settings: Settings, db: Database, engine: Engine, jobs: JobRunner | None = None
+        self,
+        settings: Settings,
+        db: Database,
+        engine: Engine,
+        jobs: JobRunner | None = None,
+        providers: Providers | None = None,
+        cache_dir: Path | None = None,
     ) -> None:
+        self._providers = providers
+        self.cache_dir = cache_dir or config_dir() / "cache"
         self.settings = settings
         self.db = db
         self.engine = engine
@@ -89,6 +119,126 @@ class Coordinator:
         )
         s.input_device = device_key(device)
         return {**result, "channels": channels}
+
+    def start_monitor(self, output: dict[str, Any] | None) -> float:
+        """Hear the input through ``output`` (None for the system default). Returns latency."""
+        result = self.engine.request(
+            "monitor_start",
+            device=output["id"] if output else None,
+            volume=self.settings.monitor_volume,
+        )
+        self.db.log("info", f"Input monitoring on, about {result['latency'] * 1000:.0f} ms delay")
+        return result["latency"]
+
+    def stop_monitor(self) -> None:
+        self.engine.request("monitor_stop")
+
+    # -- online enrichment (always an explicit user action, always a visible job) ---
+
+    def providers(self, kind: str) -> Providers:
+        """The provider set, after checking the user allows ``kind`` ("musicbrainz"/"artwork")."""
+        s = self.settings
+        if s.offline_mode:
+            raise ProviderDisabled("Offline mode is on. Turn it off in Settings to look things up.")
+        if kind == "musicbrainz" and not s.musicbrainz_enabled:
+            raise ProviderDisabled("MusicBrainz lookups are switched off in Settings.")
+        if kind == "artwork" and not s.artwork_enabled:
+            raise ProviderDisabled("Artwork downloads are switched off in Settings.")
+        if self._providers is None:
+            agent = f"The Ripper/{__version__} ( {s.contact.strip() or REPO_URL} )"
+            client = HttpClient(agent)
+            cache = Cache(self.cache_dir / "providers")
+            self._providers = Providers(client, MusicBrainz(client, cache), CoverArtArchive(client))
+        self._providers.client.offline = s.offline_mode
+        return self._providers
+
+    @staticmethod
+    def query_key(album: str, artist: str) -> str:
+        return f"{matching.normalise(album)}|{matching.normalise(artist)}"
+
+    def find_releases(
+        self,
+        session: Session,
+        album: str,
+        artist: str,
+        barcode: str,
+        catalog_number: str,
+        on_result: Callable[[str, list[matching.Match], str], None],
+    ) -> str:
+        """Search MusicBrainz and rank releases against this recording, in the background."""
+        providers = self.providers("musicbrainz")
+        recorded = [
+            matching.RecordedTrack((session.segment_end(i) - s.start) / session.samplerate, s.title)
+            for i, s in enumerate(session.segments)
+        ]
+        key = self.query_key(album, artist)
+        session_id = session.id
+
+        def work(job: JobContext) -> str:
+            job.progress(0.02, "Searching MusicBrainz")
+            found = providers.musicbrainz.search_releases(
+                album, artist, barcode, catalog_number, limit=10, cancel=job.cancelled
+            )
+            detailed: list[ReleaseInfo] = []
+            top = found[:MAX_RELEASE_LOOKUPS]
+            for i, release in enumerate(top):
+                job.progress(0.1 + 0.85 * i / max(1, len(top)), f"Reading {release.title}")
+                try:
+                    full = providers.musicbrainz.lookup_release(release.mbid, job.cancelled)
+                except NotFound:
+                    continue
+                except NetworkError as exc:
+                    if isinstance(exc, NetCancelled) or (not detailed and i == len(top) - 1):
+                        raise
+                    job.warn(f"Could not read '{release.title}': {exc}")
+                    continue
+                # The search score belongs to the search result, not the lookup.
+                detailed.append(replace(full, provider_score=release.provider_score))
+            chosen, rejected = self.db.choices(key)
+            matches = matching.rank(recorded, detailed, album, artist, chosen, rejected)
+            on_result(session_id, matches, key)
+            return f"Found {len(matches)} candidate releases"
+
+        return self.jobs.submit("Find release", session.label, work)
+
+    def remember_choice(self, query_key: str, release_mbid: str, accepted: bool) -> None:
+        self.db.record_choice(query_key, release_mbid, "chosen" if accepted else "rejected")
+
+    def find_artwork(
+        self,
+        release_mbid: str,
+        label: str,
+        on_result: Callable[[str, list[ArtworkImage]], None],
+    ) -> str:
+        providers = self.providers("artwork")
+
+        def work(job: JobContext) -> str:
+            images = providers.artwork.list_images(release_mbid, job.cancelled)
+            on_result(release_mbid, images)
+            if not images:
+                return "No artwork is listed for this release"
+            return f"Found {len(images)} images"
+
+        return self.jobs.submit("Find artwork", label, work)
+
+    def download_artwork(
+        self,
+        image: ArtworkImage,
+        folder: Path,
+        label: str,
+        on_done: Callable[[ArtworkFile], None],
+    ) -> str:
+        providers = self.providers("artwork")
+
+        def work(job: JobContext) -> str:
+            job.progress(0.1, "Downloading")
+            file = providers.artwork.fetch(image, folder, job.cancelled)
+            if file.width < 500 or file.height < 500:
+                job.warn(f"The image is small ({file.width} x {file.height}); it is not upscaled")
+            on_done(file)
+            return f"Downloaded artwork ({file.width} x {file.height})"
+
+        return self.jobs.submit("Download artwork", label, work)
 
     def seconds_of_space(self, channels: int) -> float:
         root = Path(self.settings.library_root)

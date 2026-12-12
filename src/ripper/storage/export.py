@@ -13,7 +13,8 @@ from pathlib import Path
 
 import soundfile as sf
 
-from ripper.storage import naming
+from ripper.intelligence import coverart
+from ripper.storage import flactags, naming
 from ripper.storage.session import Session
 
 FORMATS = {"flac": "FLAC", "wav": "WAV", "aiff": "AIFF"}
@@ -29,6 +30,7 @@ class PlannedTrack:
     number: int
     title: str
     artist: str
+    index: int = 0  # position in session.segments
 
 
 def plan(session: Session, destination: Path, template: str, fmt: str) -> list[PlannedTrack]:
@@ -68,7 +70,7 @@ def plan(session: Session, destination: Path, template: str, fmt: str) -> list[P
             path = base.with_name(f"{base.name} ({copy}).{fmt}")
             copy += 1
         taken.add(str(path).casefold())
-        tracks.append(PlannedTrack(segment.start, end, path, number, title, artist))
+        tracks.append(PlannedTrack(segment.start, end, path, number, title, artist, index))
     if not tracks:
         raise ValueError("no tracks are selected for export")
     return tracks
@@ -88,6 +90,8 @@ def run(
     total = sum(t.end - t.start for t in tracks)
     done = 0
     written = []
+    warnings: list[str] = []
+    cover = _load_cover(session, warnings)
     for track in tracks:
         track.path.parent.mkdir(parents=True, exist_ok=True)
         temp = track.path.with_name(f".{uuid.uuid4().hex}.partial")
@@ -114,6 +118,8 @@ def run(
                         remaining -= len(block)
                         done += len(block)
                         progress(done / total, f"Writing {track.path.name}")
+            if fmt == "flac":
+                flactags.write(temp, _vorbis_tags(session, track, len(tracks)), cover)
             if _sample_digest(temp) != expected.hexdigest():
                 raise OSError(f"verification failed for {track.path.name}")
             _publish(temp, track.path)
@@ -129,11 +135,15 @@ def run(
                 "verified": True,
             }
         )
+    _write_cover_files(session, tracks, warnings)
     report = {
         "exported_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "session": session.id,
         "master_sha256": session.master_sha256,
         "source_format": session.source_format,
+        "release": session.release or None,
+        "artwork": session.artwork or None,
+        "warnings": warnings,
         "format": fmt,
         "processing": "none (sample-exact copy of the master)",
         "capture_gaps": session.gaps,
@@ -145,6 +155,64 @@ def run(
     )
     write_cue(session)
     return report
+
+
+def _vorbis_tags(session: Session, track: PlannedTrack, count: int) -> dict[str, str]:
+    segment = session.segments[track.index]
+    tags = {
+        "ALBUMARTIST": session.album_artist,
+        "TRACKTOTAL": str(count),
+        "DISCNUMBER": str(session.disc),
+    }
+    release = session.release
+    if release.get("provider") == "musicbrainz":
+        tags.update(
+            {
+                "MUSICBRAINZ_ALBUMID": release.get("mbid", ""),
+                "MUSICBRAINZ_RELEASEGROUPID": release.get("release_group_id", ""),
+                "LABEL": release.get("label", ""),
+                "CATALOGNUMBER": release.get("catalog_number", ""),
+                "BARCODE": release.get("barcode", ""),
+                "RELEASECOUNTRY": release.get("country", ""),
+                # Picard's names: "TRACKID" is the recording, "RELEASETRACKID" the track.
+                "MUSICBRAINZ_TRACKID": segment.recording_mbid,
+                "MUSICBRAINZ_RELEASETRACKID": segment.track_mbid,
+            }
+        )
+    return {k: v for k, v in tags.items() if v}
+
+
+def _load_cover(session: Session, warnings: list[str]) -> flactags.Picture | None:
+    path = session.artwork.get("path")
+    if not path:
+        return None
+    try:
+        data = Path(path).read_bytes()
+        width, height, mime = coverart.image_size(data)
+    except (OSError, ValueError) as exc:
+        warnings.append(f"The chosen cover could not be used: {exc}")
+        return None
+    if len(data) > flactags.MAX_BLOCK - 1024:
+        warnings.append("The cover is too large to embed in FLAC; it was saved next to the tracks")
+        return None
+    return flactags.Picture(data, mime, width, height)
+
+
+def _write_cover_files(session: Session, tracks: list[PlannedTrack], warnings: list[str]) -> None:
+    """Put the cover beside the tracks (cover.jpg/png), never replacing a file."""
+    path = session.artwork.get("path")
+    if not path or not Path(path).is_file():
+        return
+    suffix = Path(path).suffix.lower()
+    for folder in {t.path.parent for t in tracks}:
+        target = folder / f"cover{suffix}"
+        try:
+            with open(target, "xb") as handle:
+                handle.write(Path(path).read_bytes())
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            warnings.append(f"Could not write {target.name}: {exc}")
 
 
 def _tag(out: sf.SoundFile, session: Session, track: PlannedTrack) -> None:

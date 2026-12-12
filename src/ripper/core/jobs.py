@@ -9,6 +9,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from ripper.library.db import Database, now
+from ripper.net.http import Cancelled as NetCancelled
 
 
 class Cancelled(Exception):
@@ -30,6 +31,9 @@ class JobContext:
         if fraction - self._last >= 0.02 or fraction >= 1:
             self._last = fraction
             self._runner._update(self.id, progress=fraction, message=message)
+
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
 
     def warn(self, message: str) -> None:
         self.warnings.append(message)
@@ -79,7 +83,7 @@ class JobRunner:
             if context.warnings:
                 status, level = "completed with warnings", "warning"
                 detail = "\n".join(context.warnings)
-        except Cancelled:
+        except (Cancelled, NetCancelled):
             status, level, message = "cancelled", "info", f"{kind} cancelled"
         except Exception as exc:
             status, level, message = "failed", "error", f"{kind} failed: {exc}"
