@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from ripper.core.coordinator import Coordinator
+from ripper.ui.lyricsscreen import LyricsScreen
 from ripper.ui.pages import ActivityPage, LibraryPage, SettingsPage
 from ripper.ui.playback import PlayerBar
 from ripper.ui.recording import RecordingPage
@@ -39,7 +40,7 @@ PAGE_MAP = {
     "settings": ("settings", None),
 }
 
-STACK_ORDER = ["library", "recording", "review", "activity", "settings"]
+STACK_ORDER = ["library", "recording", "review", "activity", "settings", "lyrics"]
 
 
 class MainWindow(QMainWindow):
@@ -51,6 +52,7 @@ class MainWindow(QMainWindow):
         self.core = coordinator
         self._restart_engine = restart_engine
         self._restarts = 0
+        self._previous_page: str | None = None
         self.setWindowTitle("The Ripper")
         self.resize(1280, 860)
 
@@ -60,12 +62,20 @@ class MainWindow(QMainWindow):
         self.review = ReviewPage(coordinator, self.player)
         self.activity = ActivityPage(coordinator)
         self.settings = SettingsPage(coordinator)
+        self.lyrics = LyricsScreen(coordinator, self.player)
 
         self.sidebar = Sidebar()
         self.sidebar.navigated.connect(self._navigate)
 
         self.stack = QStackedWidget()
-        for page in (self.library, self.recording, self.review, self.activity, self.settings):
+        for page in (
+            self.library,
+            self.recording,
+            self.review,
+            self.activity,
+            self.settings,
+            self.lyrics,
+        ):
             self.stack.addWidget(page)
 
         body = QHBoxLayout()
@@ -93,6 +103,8 @@ class MainWindow(QMainWindow):
             source.problem.connect(self.notify)
         self.player.failed.connect(lambda m: self.notify(f"Playback: {m}"))
         self.player.now_playing.connect(self.sidebar.set_now_playing)
+        self.player.lyrics_requested.connect(self._show_lyrics)
+        self.lyrics.closed.connect(self._hide_lyrics)
         self.review.status.connect(self.notify)
         self.recording.recorded.connect(self._recorded)
         self.settings.saved.connect(lambda: self.notify("Settings saved."))
@@ -110,6 +122,8 @@ class MainWindow(QMainWindow):
         self._shortcut("Ctrl+4", partial(self._navigate, "activity"))
         self._shortcut("Ctrl+5", partial(self._navigate, "settings"))
         self._shortcut("Ctrl+B", self.sidebar.toggle_collapse)
+        self._shortcut("Ctrl+L", self._show_lyrics)
+        self._shortcut("Esc", self._hide_lyrics)
 
         self._navigate("recording")
 
@@ -134,6 +148,7 @@ class MainWindow(QMainWindow):
         index = STACK_ORDER.index(stack_name)
         self.stack.setCurrentIndex(index)
         self.sidebar.select(page_id)
+        self.sidebar.show()
 
         page = self.stack.widget(index)
         if page is self.library:
@@ -143,6 +158,27 @@ class MainWindow(QMainWindow):
             self.review.reload()
         elif page is self.activity:
             self.activity.reload()
+
+    def _show_lyrics(self) -> None:
+        # Remember where we were so Close / Esc returns there
+        current = self.stack.currentIndex()
+        if STACK_ORDER[current] != "lyrics":
+            self._previous_page = STACK_ORDER[current]
+        self.stack.setCurrentIndex(STACK_ORDER.index("lyrics"))
+        self.sidebar.hide()
+        self.lyrics.open_for_current()
+
+    def _hide_lyrics(self) -> None:
+        if self.stack.currentIndex() != STACK_ORDER.index("lyrics"):
+            return
+        self.sidebar.show()
+        if self._previous_page and self._previous_page in PAGE_MAP:
+            # Restore a library sub-view if possible
+            self._navigate(self._previous_page if self._previous_page != "library" else "tracks")
+        elif self._previous_page in STACK_ORDER:
+            self.stack.setCurrentIndex(STACK_ORDER.index(self._previous_page))
+        else:
+            self._navigate("tracks")
 
     def _recorded(self, session) -> None:
         self._navigate("review")
