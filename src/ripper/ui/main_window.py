@@ -10,7 +10,6 @@ from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QHBoxLayout,
-    QListWidget,
     QMainWindow,
     QMessageBox,
     QStackedWidget,
@@ -23,8 +22,24 @@ from ripper.ui.pages import ActivityPage, LibraryPage, SettingsPage
 from ripper.ui.playback import PlayerBar
 from ripper.ui.recording import RecordingPage
 from ripper.ui.review import ReviewPage
+from ripper.ui.sidebar import Sidebar
 
-PAGES = ["Library", "Recording studio", "Track review", "Activity", "Settings"]
+# Map sidebar page ids → stack index or library sub-view
+PAGE_MAP = {
+    "home": ("library", "home"),
+    "favorites": ("library", "favorites"),
+    "albums": ("library", "albums"),
+    "tracks": ("library", "tracks"),
+    "album_artists": ("library", "album_artists"),
+    "artists": ("library", "artists"),
+    "genres": ("library", "genres"),
+    "recording": ("recording", None),
+    "review": ("review", None),
+    "activity": ("activity", None),
+    "settings": ("settings", None),
+}
+
+STACK_ORDER = ["library", "recording", "review", "activity", "settings"]
 
 
 class MainWindow(QMainWindow):
@@ -37,7 +52,7 @@ class MainWindow(QMainWindow):
         self._restart_engine = restart_engine
         self._restarts = 0
         self.setWindowTitle("The Ripper")
-        self.resize(1200, 820)
+        self.resize(1280, 860)
 
         self.player = PlayerBar(coordinator)
         self.library = LibraryPage(coordinator, self.player)
@@ -46,20 +61,19 @@ class MainWindow(QMainWindow):
         self.activity = ActivityPage(coordinator)
         self.settings = SettingsPage(coordinator)
 
-        self.nav = QListWidget()
-        self.nav.setObjectName("nav")
-        self.nav.setAccessibleName("Navigation")
-        self.nav.setFixedWidth(180)
-        self.nav.addItems(PAGES)
+        self.sidebar = Sidebar()
+        self.sidebar.navigated.connect(self._navigate)
+
         self.stack = QStackedWidget()
         for page in (self.library, self.recording, self.review, self.activity, self.settings):
             self.stack.addWidget(page)
-        self.nav.currentRowChanged.connect(self._show_page)
 
         body = QHBoxLayout()
         body.setSpacing(0)
-        body.addWidget(self.nav)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.addWidget(self.sidebar)
         body.addWidget(self.stack, 1)
+
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -68,8 +82,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.player)
         self.setCentralWidget(central)
 
+        # Engine / jobs bridge
         self.engine_event.connect(self._on_engine_event, Qt.ConnectionType.QueuedConnection)
-        # Coalesce bursts of progress updates into a few repaints per second.
         self._refresh = QTimer(self, singleShot=True, interval=200)
         self._refresh.timeout.connect(self._jobs_refresh)
         self.jobs_changed.connect(self._schedule_refresh, Qt.ConnectionType.QueuedConnection)
@@ -78,20 +92,26 @@ class MainWindow(QMainWindow):
         for source in (self.recording, self.review, self.settings):
             source.problem.connect(self.notify)
         self.player.failed.connect(lambda m: self.notify(f"Playback: {m}"))
+        self.player.now_playing.connect(self.sidebar.set_now_playing)
         self.review.status.connect(self.notify)
         self.recording.recorded.connect(self._recorded)
         self.settings.saved.connect(lambda: self.notify("Settings saved."))
         self.settings.saved.connect(self.review.load_export_settings)
 
+        # Shortcuts
         self._shortcut("Space", self.player.toggle)
         self._shortcut("Ctrl+R", self.recording.record)
         self._shortcut("Ctrl+P", self.recording.pause)
         self._shortcut("Ctrl+.", self.recording.stop)
         self._shortcut("M", self.recording.marker)
-        for number in range(len(PAGES)):
-            self._shortcut(f"Ctrl+{number + 1}", partial(self.nav.setCurrentRow, number))
+        self._shortcut("Ctrl+1", partial(self._navigate, "home"))
+        self._shortcut("Ctrl+2", partial(self._navigate, "recording"))
+        self._shortcut("Ctrl+3", partial(self._navigate, "review"))
+        self._shortcut("Ctrl+4", partial(self._navigate, "activity"))
+        self._shortcut("Ctrl+5", partial(self._navigate, "settings"))
+        self._shortcut("Ctrl+B", self.sidebar.toggle_collapse)
 
-        self.nav.setCurrentRow(1)
+        self._navigate("recording")
 
     def start(self) -> None:
         """Recover interrupted work, then look for devices."""
@@ -106,10 +126,18 @@ class MainWindow(QMainWindow):
     def notify(self, message: str) -> None:
         self.statusBar().showMessage(message, 8000)
 
-    def _show_page(self, index: int) -> None:
+    def _navigate(self, page_id: str) -> None:
+        target = PAGE_MAP.get(page_id)
+        if not target:
+            return
+        stack_name, sub_view = target
+        index = STACK_ORDER.index(stack_name)
         self.stack.setCurrentIndex(index)
+        self.sidebar.select(page_id)
+
         page = self.stack.widget(index)
         if page is self.library:
+            self.library.show_view(sub_view or "tracks")
             self.library.reload()
         elif page is self.review:
             self.review.reload()
@@ -117,7 +145,7 @@ class MainWindow(QMainWindow):
             self.activity.reload()
 
     def _recorded(self, session) -> None:
-        self.nav.setCurrentRow(2)
+        self._navigate("review")
         self.review.reload(select=session)
 
     def _schedule_refresh(self) -> None:
