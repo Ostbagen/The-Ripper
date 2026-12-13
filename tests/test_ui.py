@@ -56,7 +56,7 @@ def test_record_split_export_play(tmp_path, monkeypatch):
         review.export()
         pump(app, 10, lambda: not window.core.jobs.busy)
 
-        window.nav.setCurrentRow(0)
+        window.sidebar.navigated.emit("tracks")
         assert window.library.table.rowCount() == 2
         window.library.play(0)
         pump(app, 0.4)
@@ -70,7 +70,7 @@ def test_record_split_export_play(tmp_path, monkeypatch):
         old.process.kill()
         pump(app, 5, lambda: window.core.engine is not old)
         assert window.core.engine.request("list_devices")
-        window.nav.setCurrentRow(3)
+        window.sidebar.navigated.emit("activity")
         assert window.activity.log.rowCount() > 3
     finally:
         window.close()

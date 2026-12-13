@@ -228,7 +228,7 @@ def test_lost_input_is_released_and_review_follows_settings(tmp_path, monkeypatc
 
         window.settings.template.setText("{title}")
         window.settings.save()
-        window.nav.setCurrentRow(2)
+        window.sidebar.navigated.emit("review")
         assert window.review.template.text() == "{title}"
     finally:
         window.close()

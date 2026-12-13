@@ -237,8 +237,9 @@ class LibraryPage(QWidget):
         # Clear grid
         while self.albums_grid.count():
             item = self.albums_grid.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            widget = item.widget() if item else None
+            if widget:
+                widget.deleteLater()
 
         rows = self.core.db.files(self.search.text())
         albums: dict[tuple[str, str], list] = defaultdict(list)
