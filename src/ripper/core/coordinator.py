@@ -7,17 +7,21 @@ Call from one thread (the UI thread). Engine events must be forwarded to
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
+import numpy as np
+
 from ripper import __version__
-from ripper.analysis import peaks, silence
+from ripper.analysis import boundaries, fingerprint, peaks, silence
+from ripper.core import secrets
 from ripper.core.jobs import JobContext, JobRunner
 from ripper.core.settings import Settings, config_dir
 from ripper.engine.client import EngineError, EngineTimeout
 from ripper.intelligence import lyrics, matching
+from ripper.intelligence.acoustid import AcoustId, Candidate
 from ripper.intelligence.coverart import CoverArtArchive
 from ripper.intelligence.lyrics import Lrclib
 from ripper.intelligence.models import ArtworkFile, ArtworkImage, ReleaseInfo
@@ -26,7 +30,7 @@ from ripper.library import scanner
 from ripper.library.db import Database
 from ripper.net.cache import Cache
 from ripper.net.http import Cancelled as NetCancelled
-from ripper.net.http import HttpClient, NetworkError, NotFound
+from ripper.net.http import HttpClient, NetworkError, NotFound, Offline
 from ripper.storage import export
 from ripper.storage.session import (
     Session,
@@ -51,6 +55,7 @@ class Providers:
     musicbrainz: MusicBrainz
     artwork: CoverArtArchive
     lyrics: Lrclib | None = None
+    acoustid: AcoustId | None = None
 
 
 class SaveError(RuntimeError):
@@ -147,6 +152,16 @@ class Coordinator:
             raise ProviderDisabled("MusicBrainz lookups are switched off in Settings.")
         if kind == "artwork" and not s.artwork_enabled:
             raise ProviderDisabled("Artwork downloads are switched off in Settings.")
+        if kind == "acoustid":
+            if not s.acoustid_enabled:
+                raise ProviderDisabled(
+                    "Recognition is switched off. Turn on AcoustID in Settings if you want it."
+                )
+            if not secrets.acoustid_key():
+                raise ProviderDisabled(
+                    "AcoustID needs your own key (free for non-commercial use). "
+                    f"Set it in Settings or in the {secrets.ENV} environment variable."
+                )
         if kind == "lyrics" and not s.online_lyrics_enabled:
             raise ProviderDisabled(
                 "Online lyrics are switched off. Turn them on in Settings if you want lookups."
@@ -162,6 +177,8 @@ class Coordinator:
             )
         providers = self._providers
         assert providers is not None
+        if kind == "acoustid" and providers.acoustid is None:
+            providers.acoustid = AcoustId(providers.client, secrets.acoustid_key())
         providers.client.offline = s.offline_mode
         return providers
 
@@ -469,14 +486,86 @@ class Coordinator:
 
         return self.jobs.submit("Find track gaps", session.label, work)
 
-    def apply_suggestions(self, session: Session, found: list[silence.Suggestion]) -> int:
+    def analyse_release_splits(
+        self,
+        session: Session,
+        on_found: Callable[[str, list[boundaries.Proposal]], None],
+    ) -> str:
+        """Propose boundaries near where the chosen release says each track should end."""
+        lengths = [
+            None if ms is None else ms / 1000 for ms in session.release.get("track_lengths", [])
+        ]
+        if len(lengths) < 2:
+            raise RuntimeError("Choose a release with track lengths first (Find release).")
+        master, session_id = session.master, session.id
+        quiet = self.settings.silence_threshold_db
+
+        def work(job: JobContext) -> str:
+            db, rate = boundaries.envelope(master, job.progress)
+            loud = np.flatnonzero(db > quiet + 15)
+            first = int(loud[0]) * max(1, int(rate * 0.05)) if len(loud) else 0
+            found = boundaries.propose(db, rate, first, lengths, quiet_db=quiet)
+            on_found(session_id, found)
+            return f"Release lengths gave {len(found)} proposed boundaries"
+
+        return self.jobs.submit("Propose splits from release", session.label, work)
+
+    def identify_tracks(
+        self,
+        session: Session,
+        on_result: Callable[[str, dict[int, list[Candidate] | str]], None],
+    ) -> str:
+        """Fingerprint each included track and ask AcoustID, in the background.
+
+        Results map track index to candidates, or to a plain-words reason it could not be
+        done. Nothing is applied here. Only fingerprints are sent, never audio.
+        """
+        service = self.providers("acoustid").acoustid
+        assert service is not None
+        master, session_id = session.master, session.id
+        spans = [
+            (i, s.start, session.segment_end(i))
+            for i, s in enumerate(session.segments)
+            if s.include
+        ]
+
+        def work(job: JobContext) -> str:
+            results: dict[int, list[Candidate] | str] = {}
+            fpcalc = fingerprint.find_fpcalc()
+            for n, (index, start, end) in enumerate(spans):
+                if job.cancelled():
+                    raise NetCancelled("cancelled")
+                job.progress(n / max(1, len(spans)), f"Track {index + 1}")
+                try:
+                    fp = fingerprint.fingerprint_region(master, start, end, fpcalc)
+                    results[index] = service.lookup(fp.duration, fp.value, job.cancelled)
+                except fingerprint.FingerprintError as exc:
+                    results[index] = str(exc)
+                except NetCancelled:
+                    raise
+                except NetworkError as exc:
+                    results[index] = f"AcoustID could not be reached: {exc}"
+                    if isinstance(exc, Offline):
+                        break
+            on_result(session_id, results)
+            done = sum(1 for r in results.values() if isinstance(r, list) and r)
+            return f"Recognised {done} of {len(spans)} tracks"
+
+        return self.jobs.submit("Identify tracks", session.label, work)
+
+    def apply_suggestions(
+        self,
+        session: Session,
+        found: Sequence[silence.Suggestion | boundaries.Proposal],
+        method: str = "silence",
+    ) -> int:
         """Add suggested boundaries, leaving existing ones (and their names) alone."""
         near = session.samplerate * 5
         added = 0
         for item in found:
             if any(abs(item.frame - s.start) < near for s in session.segments[1:]):
                 continue
-            if session.add_split(item.frame, "silence", item.confidence, item.evidence) is not None:
+            if session.add_split(item.frame, method, item.confidence, item.evidence) is not None:
                 added += 1
         session.save()
         return added

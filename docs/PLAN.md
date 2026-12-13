@@ -53,7 +53,7 @@ licence the project can use.
 | --- | --- | --- |
 | 1 Foundation (mostly built) | Capture, sessions, markers, export, player, activity log | One LP side recorded and exported on your own hardware with no gaps |
 | 2 Library intelligence (built; provider code not live-verified) | MusicBrainz matching, artwork, FLAC tag writing, local lyrics | An album is matched, corrected by hand, and the correction survives a rescan |
-| 3 Recognition and splitting | Whole-track recognition, better boundary proposals | Low-confidence matches are never applied by themselves |
+| 3 Recognition and splitting (built; AcoustID not live-verified) | Whole-track recognition, better boundary proposals | Low-confidence matches are never applied by themselves |
 | 4 Restoration lab | Rumble, click, hum, hiss modules; A/B; reports | Each module passes tests on synthetic defects; bypass is bit-exact |
 | 5 Live processing | Playback DSP, assisted source classification | Switching modules causes no clicks or dropouts |
 | 6 Release | Installers, signing, accessibility, backup | Clean install works on each supported system |

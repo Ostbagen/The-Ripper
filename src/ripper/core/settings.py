@@ -48,6 +48,7 @@ class Settings:
     musicbrainz_enabled: bool = True
     artwork_enabled: bool = True
     online_lyrics_enabled: bool = False
+    acoustid_enabled: bool = False  # sends fingerprints (not audio) to AcoustID
 
     @property
     def sessions_dir(self) -> Path:

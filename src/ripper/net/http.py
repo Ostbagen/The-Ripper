@@ -123,7 +123,9 @@ class HttpClient:
         accept: str = "application/json",
         cancel: Callable[[], bool] = lambda: False,
         max_bytes: int = MAX_BODY,
+        form: dict[str, str] | None = None,
     ) -> Response:
+        """GET, or a form POST when ``form`` is given (for bodies too long for a URL)."""
         if self.offline:
             raise Offline("offline mode is on")
         if params:
@@ -138,7 +140,7 @@ class HttpClient:
             self._wait_turn(host, limits, cancel)
             delay = 0.0
             try:
-                return self._once(url, accept, limits.timeout, max_bytes)
+                return self._once(url, accept, limits.timeout, max_bytes, form)
             except urllib.error.HTTPError as exc:
                 if exc.code == 404:
                     raise NotFound(f"{exc.code} for {parts.path}") from None
@@ -161,10 +163,15 @@ class HttpClient:
                 raise Cancelled("cancelled")
             self._sleep(min(left, 0.25))
 
-    def _once(self, url: str, accept: str, timeout: float, max_bytes: int) -> Response:
-        request = urllib.request.Request(
-            url, headers={"User-Agent": self.user_agent, "Accept": accept}
-        )
+    def _once(
+        self, url: str, accept: str, timeout: float, max_bytes: int, form: dict[str, str] | None
+    ) -> Response:
+        headers = {"User-Agent": self.user_agent, "Accept": accept}
+        body = None
+        if form is not None:
+            body = urllib.parse.urlencode(form).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        request = urllib.request.Request(url, data=body, headers=headers)
         with self._opener.open(request, timeout=timeout) as reply:
             declared = int(reply.headers.get("Content-Length") or 0)
             if declared > max_bytes:

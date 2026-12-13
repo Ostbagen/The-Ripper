@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ripper.core import secrets
 from ripper.core.coordinator import Coordinator
 from ripper.core.playqueue import REPEAT_MODES, QueueItem
 from ripper.storage import naming
@@ -256,12 +257,20 @@ class SettingsPage(QWidget):
         self.online_lyrics = QCheckBox(
             "Allow online lyrics lookups (LRCLIB). Lyrics are copyrighted: your responsibility"
         )
+        self.acoustid = QCheckBox(
+            "Allow track recognition (AcoustID, non-commercial use, sends fingerprints)"
+        )
+        self.acoustid_key = QLineEdit(placeholderText="Your AcoustID key")
+        self.acoustid_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.acoustid_key.setAccessibleName("AcoustID key")
         self.contact = QLineEdit(placeholderText="Optional email or web address")
         self.contact.setAccessibleName("Contact for the User-Agent")
         form.addRow("Network", self.offline)
         form.addRow("", self.musicbrainz)
         form.addRow("", self.artwork)
         form.addRow("", self.online_lyrics)
+        form.addRow("", self.acoustid)
+        form.addRow("AcoustID key", self.acoustid_key)
         form.addRow("Contact", self.contact)
         layout = QVBoxLayout(self)
         layout.addWidget(label("Settings", "heading"))
@@ -289,6 +298,11 @@ class SettingsPage(QWidget):
         self.musicbrainz.setChecked(s.musicbrainz_enabled)
         self.artwork.setChecked(s.artwork_enabled)
         self.online_lyrics.setChecked(s.online_lyrics_enabled)
+        self.acoustid.setChecked(s.acoustid_enabled)
+        self.acoustid_key.clear()
+        self.acoustid_key.setPlaceholderText(
+            "A key is set" if secrets.acoustid_key() else "Your AcoustID key"
+        )
         self.contact.setText(s.contact)
         super().showEvent(event)
 
@@ -328,6 +342,14 @@ class SettingsPage(QWidget):
         s.musicbrainz_enabled = self.musicbrainz.isChecked()
         s.artwork_enabled = self.artwork.isChecked()
         s.online_lyrics_enabled = self.online_lyrics.isChecked()
+        s.acoustid_enabled = self.acoustid.isChecked()
+        typed = self.acoustid_key.text().strip()
+        if typed:
+            try:
+                secrets.save_acoustid_key(typed)
+                self.acoustid_key.clear()
+            except RuntimeError as exc:
+                self.problem.emit(str(exc))
         s.contact = self.contact.text().strip()
         s.save()
         self.saved.emit()

@@ -97,3 +97,4 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PLAN.md](docs/PLAN.md
 - Windows/macOS support is unverified until CI has run.
 - Online metadata: see `docs/PROVIDERS.md`.
 - Lyrics (LRC, embedded, sidecar; online LRCLIB is opt-in, off by default) and the beets bridge (`ripper.core.beets`, no UI) are tested against local fixtures and a stub only.
+- Recognition needs `fpcalc` (Chromaprint) installed separately and your own AcoustID key; it is off by default and only fingerprints are sent. Verified with the real `fpcalc` locally and a fake AcoustID server only.

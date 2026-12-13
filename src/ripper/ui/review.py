@@ -23,6 +23,7 @@ from ripper.core.coordinator import Coordinator
 from ripper.core.playqueue import QueueItem
 from ripper.storage.export import FORMATS
 from ripper.storage.session import SOURCE_FORMATS, Session
+from ripper.ui.identifydialog import IdentifyDialog
 from ripper.ui.matchdialog import MatchDialog
 from ripper.ui.playback import PlayerBar
 from ripper.ui.widgets import WaveformView, button, clock, label, table
@@ -32,6 +33,7 @@ class ReviewPage(QWidget):
     problem = Signal(str)
     status = Signal(str)
     suggestions = Signal(str, object)  # emitted from a worker thread
+    release_splits = Signal(str, object)
 
     def __init__(self, coordinator: Coordinator, player: PlayerBar) -> None:
         super().__init__()
@@ -114,6 +116,21 @@ class ReviewPage(QWidget):
             )
         )
 
+        tools.addWidget(
+            button(
+                "Splits from release",
+                self.suggest_from_release,
+                tip="After Find release: look for gaps near where the release says tracks end.",
+            )
+        )
+        tools.addWidget(
+            button(
+                "Identify tracks…",
+                self.identify,
+                tip="Recognise tracks by fingerprint (AcoustID). Off unless enabled in Settings.",
+            )
+        )
+
         self.tracks = table(
             ["Export", "Start", "Length", "Title", "Artist", "Boundary from"],
             3,
@@ -155,6 +172,7 @@ class ReviewPage(QWidget):
         layout.addWidget(self.preview_box)
 
         self.suggestions.connect(self._apply_suggestions)
+        self.release_splits.connect(self._apply_release_splits)
         player.position.connect(self._follow)
 
     # -- loading ----------------------------------------------------------
@@ -241,6 +259,7 @@ class ReviewPage(QWidget):
                 "recording-marker": "your marker",
                 "manual": "added by hand",
                 "silence": "silence",
+                "release-length": "release lengths",
             }[segment.method]
             if segment.confidence:
                 origin += f" ({segment.confidence} confidence)"
@@ -361,6 +380,41 @@ class ReviewPage(QWidget):
         self.core.settings.silence_threshold_db = self.threshold.value()
         self.core.settings.silence_min_gap = self.gap.value()
         self.core.analyse_splits(self.session, self.suggestions.emit)
+
+    def suggest_from_release(self) -> None:
+        if not self.session:
+            return
+        try:
+            self.core.analyse_release_splits(self.session, self.release_splits.emit)
+        except RuntimeError as exc:
+            self.status.emit(str(exc))
+
+    def _apply_release_splits(self, session_id: str, found) -> None:
+        if self.session and self.session.id == session_id:
+            added = self.core.apply_suggestions(self.session, found, "release-length")
+            self._fill_tracks()
+            self.status.emit(
+                f"{added} boundaries proposed from the release's track lengths. Check each."
+                if added
+                else "The release lengths gave no new boundaries."
+            )
+
+    def identify(self) -> None:
+        if not self.session:
+            return
+        dialog = IdentifyDialog(self.core, self.session, self)
+        dialog.applied.connect(lambda: self.show_session(dialog.session))
+        dialog.search_release.connect(self._release_search_from)
+        dialog.exec()
+
+    def _release_search_from(self, album: str, artist: str) -> None:
+        if not self.session:
+            return
+        dialog = MatchDialog(self.core, self.session, self)
+        dialog.album.setText(album or dialog.album.text())
+        dialog.artist.setText(artist or dialog.artist.text())
+        dialog.applied.connect(lambda: self.show_session(dialog.session))
+        dialog.exec()
 
     def _apply_suggestions(self, session_id: str, found) -> None:
         if self.session and self.session.id == session_id:

@@ -8,7 +8,7 @@ Everything here is optional. Capture, playback and export never depend on it, an
 | MusicBrainz ws/2 | release search and lookup | implemented, **not verified against the live service** |
 | Cover Art Archive | cover images | implemented, **not verified against the live service** |
 | LRCLIB | synced lyrics | implemented, opt-in and **off by default**, **not verified against the live service**; lyrics rights are your responsibility |
-| AcoustID | fingerprinting | not implemented; non-commercial licence, key needed |
+| AcoustID | whole-track recognition | implemented, opt-in and **off by default**; needs your own key and `fpcalc`; request format checked against pyacoustid's source, **https endpoint and reply shape not verified live** |
 
 ## Verification status
 The development sandbox could not reach these hosts. The adapters follow the public
@@ -31,3 +31,18 @@ then, only if "Online lyrics" is switched on and offline mode is off, LRCLIB for
 you ask about. A fetched copy is saved on your computer (not in your audio files) so it works
 offline. The LRCLIB documentation states no rate limit or licensing terms; reports of HTTP
 429 mean the client waits and retries gently.
+
+## Recognition (AcoustID)
+Free for non-commercial use only (check before any commercial release), 3 requests per
+second, and designed for whole tracks. Needs `fpcalc` from Chromaprint, installed separately
+(it is not bundled; set `FPCALC` to its path if it is not on the PATH). `fpcalc` is run on a
+temporary clip cut from the master, which is only read. **Only the fingerprint and the track
+length are sent, never audio.** Your key is read from `RIPPER_ACOUSTID_KEY` or the system
+keychain if the optional `keyring` package is installed; it is never written to settings or
+logs. Results are suggestions: a typed name is never ticked for you, and a high score can still
+be a different edition of the same recording.
+
+## Split proposals from a release
+After Find release, "Splits from release" looks for the quietest spot within 10 s of where
+each track should end, anchoring on the previous pick so speed drift does not accumulate. A
+real gap gives medium confidence; no gap gives low. Proposals are always for you to check.

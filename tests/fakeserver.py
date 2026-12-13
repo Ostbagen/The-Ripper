@@ -16,9 +16,15 @@ class Server:
     def __init__(self):
         self.routes: dict[str, list] = {}
         self.requests: list[tuple[str, dict]] = []
+        self.bodies: list[bytes] = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                size = int(self.headers.get("Content-Length") or 0)
+                outer.bodies.append(self.rfile.read(size))
+                self.do_GET()
+
             def do_GET(self):
                 path = self.path.split("?")[0]
                 outer.requests.append((self.path, dict(self.headers)))

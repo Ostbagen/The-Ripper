@@ -105,6 +105,7 @@ def apply(session: Session, match: Match, accepted: set[str] | None = None) -> l
         "status": release.status,
         "medium": alignment.medium + 1 if alignment else None,
         "first_track": alignment.tracks[0].number if alignment else None,
+        "track_lengths": [tr.length_ms for tr in alignment.tracks] if alignment else [],
         "score": round(match.score, 3),
         "confidence": match.confidence,
         "evidence": list(match.evidence),
