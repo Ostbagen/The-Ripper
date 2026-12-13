@@ -26,6 +26,7 @@ class PlayerBar(QFrame):
     position = Signal(str, int)  # path, frame
     failed = Signal(str)
     now_playing = Signal(str, str)  # title, artist — for sidebar
+    lyrics_requested = Signal()  # open the full lyrics screen
 
     def __init__(self, coordinator: Coordinator) -> None:
         super().__init__()
@@ -88,7 +89,10 @@ class PlayerBar(QFrame):
         centre.addLayout(transport)
         centre.addLayout(progress)
 
-        # ── Right: volume + device + queue ───────────────────
+        # ── Right: lyrics + volume + device + queue ──────────
+        self.lyrics_btn = button("🎤", self._request_lyrics, "transport", "Lyrics")
+        self.lyrics_btn.setToolTip("Show lyrics")
+
         self.volume = QSlider(Qt.Orientation.Horizontal)
         self.volume.setAccessibleName("Volume")
         self.volume.setRange(0, 100)
@@ -105,6 +109,7 @@ class PlayerBar(QFrame):
 
         right = QHBoxLayout()
         right.setSpacing(10)
+        right.addWidget(self.lyrics_btn)
         right.addWidget(label("🔊", "muted"))
         right.addWidget(self.volume)
         right.addWidget(self.output)
@@ -255,6 +260,9 @@ class PlayerBar(QFrame):
                 self.next(finished=True)
         elif event["event"] in ("playback_error", "engine_exited"):
             self._reset()
+
+    def _request_lyrics(self) -> None:
+        self.lyrics_requested.emit()
 
     def _toggle_queue_hint(self) -> None:
         # Placeholder — queue lives in LibraryPage for now; future popover
