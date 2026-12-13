@@ -223,3 +223,22 @@ def test_a_broken_keychain_is_reported_not_silent(monkeypatch):
     assert "ak" not in message
     assert secrets.acoustid_key() == "ak"
     secrets._session.clear()
+
+
+def test_audd_auth_error_is_explained_and_flagged():
+    from ripper.intelligence.audd import AuddError, parse
+
+    body = json.dumps(
+        {"status": "error", "error": {"error_code": 901, "error_message": "no api_token passed"}}
+    ).encode()
+    with pytest.raises(AuddError) as caught:
+        parse(body)
+    assert caught.value.auth_failed and "Settings" in str(caught.value)
+    assert "api_token passed" not in str(caught.value), "plain words, not the raw API text"
+
+
+def test_audd_remembers_which_token_it_was_built_with():
+    from ripper.intelligence.audd import Audd
+
+    audd = Audd(fast_client(), " abc ")
+    assert audd.uses("abc") and not audd.uses("other")

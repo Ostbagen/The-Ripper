@@ -9,7 +9,14 @@ from __future__ import annotations
 from collections import Counter
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QTableWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QHBoxLayout,
+    QPlainTextEdit,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
 
 from ripper.core.coordinator import Coordinator, ProviderDisabled
 from ripper.intelligence import localprint
@@ -43,6 +50,11 @@ class IdentifyDialog(QDialog):
         self._job = ""
         self.status = label("", "muted")
         self.status.setWordWrap(True)
+        self.details = QPlainTextEdit()
+        self.details.setReadOnly(True)
+        self.details.setMaximumHeight(120)
+        self.details.setPlaceholderText("Notes about each track appear here.")
+        self.details.setAccessibleName("Identification notes")
         self.audd = QCheckBox(
             "Also ask audD about tracks still unknown (PAID: uploads about 20 s of audio per track)"
         )
@@ -85,6 +97,7 @@ class IdentifyDialog(QDialog):
         layout.addWidget(self.audd)
         layout.addWidget(self.run_button)
         layout.addWidget(self.status)
+        layout.addWidget(self.details)
         layout.addWidget(self.grid, 1)
         layout.addLayout(bottom)
         self.results.connect(self._show)
@@ -154,11 +167,8 @@ class IdentifyDialog(QDialog):
                     self.grid.setItem(row, col, QTableWidgetItem(text))
         self.grid.blockSignals(False)
         matched = len({i for i, _ in self._rows})
-        self.status.setText(
-            f"{matched} of {len(found)} tracks have suggestions. {summary}. "
-            + " ".join(notes[:4])
-            + (" …" if len(notes) > 4 else "")
-        )
+        self.status.setText(f"{matched} of {len(found)} tracks have suggestions.")
+        self.details.setPlainText("\n".join([*summary.splitlines(), *notes]))
         self.apply_button.setEnabled(bool(self._rows))
         self.release_button.setEnabled(bool(self._rows))
 

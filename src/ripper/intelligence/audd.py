@@ -27,7 +27,14 @@ MAX_UPLOAD = 9 * 1024 * 1024  # the standard endpoint's limit is 10 MB
 
 
 class AuddError(NetworkError):
-    pass
+    def __init__(self, message: str, code: int = 0) -> None:
+        super().__init__(message)
+        self.code = code
+
+    @property
+    def auth_failed(self) -> bool:
+        """900 invalid token, 901 no token and the free allowance is used up."""
+        return self.code in (900, 901)
 
 
 class Audd:
@@ -42,6 +49,9 @@ class Audd:
         host = urlsplit(base).hostname or ""
         # No retries: a repeated paid request could be billed twice.
         client._limits.setdefault(host, Limits(min_interval=0.5, timeout=60.0, retries=0))
+
+    def uses(self, token: str) -> bool:
+        return self._token == token.strip()
 
     def recognize(
         self, clip: bytes, cancel: Callable[[], bool] = lambda: False
@@ -65,10 +75,18 @@ def parse(body: bytes) -> Candidate | None:
         raise AuddError("audD sent an unexpected reply")
     if data.get("status") != "success":
         error = data.get("error")
-        message = ""
+        message, code = "", 0
         if isinstance(error, dict):
-            message = f"{error.get('error_code', '')} {error.get('error_message', '')}".strip()
-        raise AuddError(f"audD reported an error. {message[:120]}".strip())
+            raw = error.get("error_code")
+            code = int(raw) if isinstance(raw, int | str) and str(raw).isdigit() else 0
+            message = f"{raw or ''} {error.get('error_message', '')}".strip()
+        text = f"audD reported an error. {message[:160]}".strip()
+        if code in (900, 901):
+            text = (
+                f"audD did not accept the token (error {code}). Check it in Settings: it must be "
+                "the api_token from dashboard.audd.io, entered in the audD token field and saved."
+            )
+        raise AuddError(text, code)
     result = data.get("result")
     if isinstance(result, list):
         result = result[0] if result else None

@@ -110,9 +110,13 @@ def test_identify_review_and_protect_typed_names(core, make_session, server, mon
     dialog = IdentifyDialog(core, session)
     dialog.run()
     pump(app, 10, lambda: dialog.grid.rowCount() > 0)
-    assert len(seen) == 3 and dialog.grid.rowCount() == 2, dialog.status.text()
-    assert "no match" not in dialog.status.text()
-    assert "too short" in dialog.status.text(), "a track that cannot be fingerprinted is explained"
+    assert len(seen) == 3 and dialog.grid.rowCount() == 2, (
+        dialog.status.text() + dialog.details.toPlainText()
+    )
+    assert "no match" not in (dialog.status.text() + dialog.details.toPlainText())
+    assert "too short" in (dialog.status.text() + dialog.details.toPlainText()), (
+        "a track that cannot be fingerprinted is explained"
+    )
     ticks = {
         dialog.grid.item(r, 1).text().split()[0]: dialog.grid.item(r, 0).checkState()
         for r in range(2)
@@ -157,8 +161,8 @@ def test_a_failing_service_is_reported_per_track(core, make_session, server, mon
     server.routes["/v2/lookup"] = [(503, {}, b"")]
     dialog = IdentifyDialog(core, session)
     dialog.run()
-    pump(app, 20, lambda: "tracks have" in dialog.status.text())
-    assert "could not be reached" in dialog.status.text()
+    pump(app, 20, lambda: "tracks have" in (dialog.status.text() + dialog.details.toPlainText()))
+    assert "could not be reached" in (dialog.status.text() + dialog.details.toPlainText())
     assert dialog.grid.rowCount() == 0 and not dialog.apply_button.isEnabled()
     assert session.segments[0].title == ""
 

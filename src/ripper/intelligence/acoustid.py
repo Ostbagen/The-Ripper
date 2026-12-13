@@ -30,6 +30,9 @@ class AcoustIdError(NetworkError):
 class AcoustId:
     name = "acoustid"
 
+    def uses(self, key: str) -> bool:
+        return self._key == key.strip()
+
     def __init__(self, client: HttpClient, key: str, base: str = BASE) -> None:
         if not key.strip():
             raise ValueError("an AcoustID key is needed")

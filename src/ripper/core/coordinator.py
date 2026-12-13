@@ -187,9 +187,11 @@ class Coordinator:
             )
         providers = self._providers
         assert providers is not None
-        if kind == "audd" and providers.audd is None:
+        if kind == "audd" and not (providers.audd and providers.audd.uses(secrets.audd_token())):
             providers.audd = Audd(providers.client, secrets.audd_token())
-        if kind == "acoustid" and providers.acoustid is None:
+        if kind == "acoustid" and not (
+            providers.acoustid and providers.acoustid.uses(secrets.acoustid_key())
+        ):
             providers.acoustid = AcoustId(providers.client, secrets.acoustid_key())
         providers.client.offline = s.offline_mode
         return providers
@@ -558,8 +560,14 @@ class Coordinator:
         def work(job: JobContext) -> str:
             results: dict[int, list[Candidate] | str] = {}
             fpcalc = fingerprint.find_fpcalc()
+            if not fpcalc:
+                notes.append(
+                    "fpcalc (Chromaprint) was not found, so your library and AcoustID were "
+                    f"skipped. Install it or set {fingerprint.FPCALC_ENV} to its path."
+                )
             used = {"library": 0, "acoustid": 0, "audd": 0}
             online = True
+            audd_ok = True
             for n, (index, start, end) in enumerate(spans):
                 if job.cancelled():
                     raise NetCancelled("cancelled")
@@ -568,7 +576,8 @@ class Coordinator:
                 reasons: list[str] = []
                 fp = None
                 try:
-                    fp = fingerprint.fingerprint_region(master, start, end, fpcalc)
+                    if fpcalc:
+                        fp = fingerprint.fingerprint_region(master, start, end, fpcalc)
                 except fingerprint.FingerprintError as exc:
                     reasons.append(str(exc))
                 if fp and s.local_fingerprints_enabled:
@@ -586,7 +595,7 @@ class Coordinator:
                     except NetworkError as exc:
                         reasons.append(f"AcoustID could not be reached: {exc}")
                         online = not isinstance(exc, Offline)
-                if paid and online and not done:
+                if paid and online and audd_ok and not done:
                     left = s.audd_monthly_limit - self.db.requests_this_month("audd")
                     if left <= 0:
                         reasons.append(
@@ -621,13 +630,16 @@ class Coordinator:
                         except (AuddError, NetworkError) as exc:
                             reasons.append(f"audD: {exc}")
                             self.db.log("warning", "audD request failed", session.label, str(exc))
+                            if isinstance(exc, AuddError) and exc.auth_failed:
+                                audd_ok = False  # every further request would fail too
+                                notes.append("audD was stopped for this run: " + str(exc))
                 results[index] = found if found or not reasons else "; ".join(reasons)
             summary = (
                 f"library {used['library']}, AcoustID {used['acoustid']}, audD {used['audd']} "
                 f"(audD this month: {self.db.requests_this_month('audd')} of "
                 f"{s.audd_monthly_limit})"
             )
-            on_result(session_id, results, " ".join(notes + [summary]))
+            on_result(session_id, results, "\n".join([*notes, summary]))
             return f"Identified: {summary}"
 
         return self.jobs.submit("Identify tracks", session.label, work)
