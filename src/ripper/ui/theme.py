@@ -136,6 +136,52 @@ QPushButton#transport-play:hover {{
     color: #1a1205;
 }}
 
+/* ── Lyrics screen ────────────────────────────────────── */
+QWidget#lyrics-screen {{
+    background: {BACKGROUND};
+}}
+QFrame#lyrics-left {{
+    background: {SURFACE};
+    border-right: 1px solid {BORDER};
+}}
+QLabel#lyrics-art {{
+    background: {RAISED};
+    border-radius: 8px;
+    color: {MUTED};
+    font-size: 64px;
+}}
+QLabel#lyrics-title {{
+    font-size: 18px;
+    font-weight: 700;
+    background: transparent;
+}}
+QLabel#lyrics-artist {{
+    font-size: 14px;
+    color: {MUTED};
+    background: transparent;
+}}
+QListWidget#lyrics-lines {{
+    background: transparent;
+    border: none;
+    outline: none;
+    font-size: 18px;
+    padding: 24px 48px;
+}}
+QListWidget#lyrics-lines::item {{
+    padding: 10px 16px;
+    color: {MUTED};
+    border-radius: 6px;
+}}
+QListWidget#lyrics-lines::item:selected {{
+    background: transparent;
+    color: {TEXT};
+    font-weight: 700;
+    font-size: 20px;
+}}
+QWidget#lyrics-right {{
+    background: {BACKGROUND};
+}}
+
 /* ── Headings & labels ────────────────────────────────── */
 QLabel#heading {{
     font-size: 22px;
@@ -265,7 +311,7 @@ QSlider::handle:horizontal:hover {{
     background: {ACCENT};
 }}
 
-/* ── Album cards (future grid) ────────────────────────── */
+/* ── Album cards ──────────────────────────────────────── */
 QFrame#album-card {{
     background: {SURFACE};
     border-radius: 8px;
