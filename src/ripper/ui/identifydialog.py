@@ -32,7 +32,12 @@ class IdentifyDialog(QDialog):
     def __init__(self, coordinator: Coordinator, session: Session, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Identify tracks")
-        self.resize(860, 560)
+        self.setMinimumSize(560, 360)
+        screen = self.screen().availableGeometry() if self.screen() else None
+        self.resize(
+            min(860, int(screen.width() * 0.9)) if screen else 860,
+            min(560, int(screen.height() * 0.85)) if screen else 560,
+        )
         self.core, self.session = coordinator, session
         self._rows: list[tuple[int, Candidate]] = []
         self._job = ""

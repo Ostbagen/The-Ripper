@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from ripper.core import metadata
@@ -22,6 +23,7 @@ from ripper.core.coordinator import Coordinator, ProviderDisabled
 from ripper.intelligence.matching import Match
 from ripper.intelligence.models import ArtworkFile, ArtworkImage
 from ripper.storage.session import Session
+from ripper.ui.sections import Section, section_splitter
 from ripper.ui.widgets import button, label, table
 
 CONFIDENCE = {"high": "High", "medium": "Medium", "low": "Low"}
@@ -36,7 +38,8 @@ class MatchDialog(QDialog):
     def __init__(self, coordinator: Coordinator, session: Session, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Find release")
-        self.resize(900, 720)
+        self.setMinimumSize(560, 420)
+        self._fit_to_screen(860, 700)
         self.core = coordinator
         self.session = session
         self._matches: list[Match] = []
@@ -60,58 +63,81 @@ class MatchDialog(QDialog):
         form.addRow("Artist", self.artist)
         form.addRow("Barcode", self.barcode)
         form.addRow("Catalogue no.", self.catalog)
+        self.search_button = button("Search MusicBrainz", self.search, "primary")
+        search_body = QWidget()
+        search_layout = QVBoxLayout(search_body)
+        search_layout.setContentsMargins(4, 0, 4, 0)
+        search_layout.addLayout(form)
+        search_layout.addWidget(self.search_button)
 
-        self.status = label("", "muted")
-        self.status.setWordWrap(True)
         self.candidates = table(
             ["Release", "Artist", "Details", "Match", "Tracks"], 0, "Candidate releases"
         )
         self.candidates.itemSelectionChanged.connect(self._selected)
         self.evidence = QPlainTextEdit(readOnly=True)
         self.evidence.setAccessibleName("Why this release matched")
-        self.evidence.setMaximumHeight(80)
+        self.evidence.setMaximumHeight(70)
+        pick_body = QWidget()
+        pick_layout = QVBoxLayout(pick_body)
+        pick_layout.setContentsMargins(4, 0, 4, 0)
+        pick_layout.addWidget(self.candidates, 1)
+        pick_layout.addWidget(self.evidence)
 
         self.diff = table(["Apply", "Field", "Now", "Suggested"], 3, "Changes this release makes")
         self.diff.itemChanged.connect(lambda *_: self._update_apply())
+        self.reject_button = button(
+            "Not this release",
+            self.reject_release,
+            tip="Remember that this is the wrong release for this search.",
+        )
+        review_body = QWidget()
+        review_layout = QVBoxLayout(review_body)
+        review_layout.setContentsMargins(4, 0, 4, 0)
+        review_layout.addWidget(self.diff, 1)
+        review_layout.addWidget(self.reject_button, 0, Qt.AlignmentFlag.AlignLeft)
 
         self.art_status = label("", "muted")
+        self.art_status.setWordWrap(True)
         self.art_list = table(["Image", "Notes"], 1, "Cover art available for this release")
-        art_row = QHBoxLayout()
         self.find_art = button("Find cover art", self.search_art)
         self.use_art = button("Use selected image", self.download_art)
+        art_row = QHBoxLayout()
         art_row.addWidget(self.find_art)
         art_row.addWidget(self.use_art)
         art_row.addWidget(self.art_status, 1)
+        art_body = QWidget()
+        art_layout = QVBoxLayout(art_body)
+        art_layout.setContentsMargins(4, 0, 4, 0)
+        art_layout.addLayout(art_row)
+        art_layout.addWidget(self.art_list, 1)
 
+        self.sections = {
+            "search": Section("1. What album is it?", search_body),
+            "pick": Section("2. Pick a release", pick_body),
+            "review": Section("3. Review the changes", review_body),
+            "art": Section("4. Cover art (optional)", art_body, expanded=False),
+        }
+        splitter = section_splitter(list(self.sections.values()))
+
+        # The status line and the buttons stay outside the sections, so they are always
+        # visible and Close is always reachable, whatever is folded or however small the window.
+        self.status = label("", "muted")
+        self.status.setWordWrap(True)
         self.apply_button = button("Apply ticked changes", self.apply, "primary")
-        self.reject_button = button(
-            "Not this release",
-            self.reject,
-            tip="Remember that this is the wrong release for this search.",
-        )
+        self.close_button = button("Close", self.close)
         bottom = QHBoxLayout()
-        bottom.addWidget(self.reject_button)
-        bottom.addStretch(1)
-        bottom.addWidget(button("Close", self.close))
+        bottom.addWidget(self.status, 1)
+        bottom.addWidget(self.close_button)
         bottom.addWidget(self.apply_button)
 
-        self.search_button = button("Search MusicBrainz", self.search, "primary")
         layout = QVBoxLayout(self)
-        layout.addWidget(label("Find release", "heading"))
         layout.addWidget(
             label(
                 "Results are suggestions. Check them against your sleeve before applying.",
                 "muted",
             )
         )
-        layout.addLayout(form)
-        layout.addWidget(self.search_button)
-        layout.addWidget(self.status)
-        layout.addWidget(self.candidates, 2)
-        layout.addWidget(self.evidence)
-        layout.addWidget(self.diff, 3)
-        layout.addLayout(art_row)
-        layout.addWidget(self.art_list, 1)
+        layout.addWidget(splitter, 1)
         layout.addLayout(bottom)
 
         self.results.connect(self._show_results)
@@ -121,6 +147,16 @@ class MatchDialog(QDialog):
         self._timer.timeout.connect(self._poll)
         self._update_apply()
         self._show_current_cover()
+
+    def _fit_to_screen(self, width: int, height: int) -> None:
+        """Open at a sensible size that never exceeds the screen (so Close stays visible)."""
+        screen = self.screen().availableGeometry() if self.screen() else None
+        if screen:
+            width, height = (
+                min(width, int(screen.width() * 0.9)),
+                min(height, int(screen.height() * 0.85)),
+            )
+        self.resize(width, height)
 
     # -- search -----------------------------------------------------------
 
@@ -176,6 +212,9 @@ class MatchDialog(QDialog):
             f"{len(matches)} candidate(s). Pick one to see what it would change."
             + (" Several look alike, so please choose carefully." if matches[0].ambiguous else "")
         )
+        self.sections["search"].set_expanded(False)
+        self.sections["pick"].set_expanded(True)
+        self.sections["review"].set_expanded(True)
         self.candidates.selectRow(0)
 
     @property
@@ -240,7 +279,7 @@ class MatchDialog(QDialog):
         self._selected()
         self.applied.emit()
 
-    def reject(self) -> None:
+    def reject_release(self) -> None:
         match = self.current
         if match:
             self.core.remember_choice(self._key, match.release.mbid, False)

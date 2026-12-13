@@ -137,3 +137,35 @@ def test_a_failing_service_leaves_the_session_alone(core, make_session, server):
     pump(app, 10, lambda: "failed" in dialog.status.text())
     assert "failed" in dialog.status.text() and "recording is not affected" in dialog.status.text()
     assert dialog.search_button.isEnabled() and session.segments[0].title == before
+
+
+def test_the_dialog_can_always_be_closed_and_sections_fold(core, make_session):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    session = side_session(make_session)
+    dialog = MatchDialog(core, session)
+    dialog.show()
+    screen = dialog.screen().availableGeometry()
+    assert dialog.width() <= screen.width() and dialog.height() <= screen.height()
+    assert dialog.close_button.isVisible() and dialog.apply_button.isVisible()
+
+    # Escape closes it and does NOT record "not this release"
+    dialog._matches = []
+    app.sendEvent(
+        dialog, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+    )
+    assert not dialog.isVisible()
+    assert core.db.execute("SELECT COUNT(*) AS n FROM release_choices")[0]["n"] == 0
+
+    dialog = MatchDialog(core, session)
+    dialog.show()
+    for name, section in dialog.sections.items():
+        was = section.height()
+        section.set_expanded(False)
+        assert not section.body.isVisible() and section.maximumHeight() < 60, name
+        section.set_expanded(True)
+        assert section.body.isVisible() and section.maximumHeight() > 1000, (name, was)
+    dialog.close_button.click()
+    assert not dialog.isVisible()
