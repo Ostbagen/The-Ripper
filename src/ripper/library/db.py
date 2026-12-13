@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import sys
 import threading
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,15 @@ MIGRATIONS = [
         requests INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (provider, month)
     );
+    """,
+    """
+    CREATE TABLE landmarks (
+        hash INTEGER NOT NULL,
+        fid INTEGER NOT NULL,
+        t INTEGER NOT NULL,
+        PRIMARY KEY (hash, fid, t)
+    ) WITHOUT ROWID;
+    CREATE INDEX landmarks_fid ON landmarks(fid);
     """,
 ]
 
@@ -216,6 +226,34 @@ class Database:
 
     def forget_fingerprints(self) -> None:
         self.execute("DELETE FROM fingerprints")
+        self.execute("DELETE FROM landmarks")
+
+    def add_landmarks(self, fid: int, hashes: Any, times: Any) -> None:
+        rows = [(int(h), fid, int(t)) for h, t in zip(hashes, times, strict=True)]
+        with self._lock, self._db:
+            self._db.executemany("INSERT OR IGNORE INTO landmarks VALUES (?, ?, ?)", rows)
+
+    def has_landmarks(self, fid: int) -> bool:
+        return bool(self.execute("SELECT 1 FROM landmarks WHERE fid=? LIMIT 1", (fid,)))
+
+    def landmark_hits(self, hashes: Sequence[int]) -> list[tuple[int, int, int]]:
+        """(hash, fid, t) for every stored landmark whose hash is in ``hashes``."""
+        found: list[tuple[int, int, int]] = []
+        unique = sorted({int(h) for h in hashes})
+        for i in range(0, len(unique), 500):
+            chunk = unique[i : i + 500]
+            marks = ",".join("?" * len(chunk))
+            for row in self.execute(
+                f"SELECT hash, fid, t FROM landmarks WHERE hash IN ({marks})", tuple(chunk)
+            ):
+                found.append((row["hash"], row["fid"], row["t"]))
+        return found
+
+    def fingerprint_rows(self, ids: Sequence[int]) -> list[sqlite3.Row]:
+        if not ids:
+            return []
+        marks = ",".join("?" * len(ids))
+        return self.execute(f"SELECT * FROM fingerprints WHERE id IN ({marks})", tuple(ids))
 
     def requests_this_month(self, provider: str) -> int:
         rows = self.execute(

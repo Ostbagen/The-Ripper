@@ -51,6 +51,9 @@ class Settings:
     acoustid_enabled: bool = False  # sends fingerprints (not audio) to AcoustID
     audd_enabled: bool = False  # PAID; uploads ~20 s of audio per track to audD
     audd_monthly_limit: int = 30  # most audD requests this app will make in a calendar month
+    # UNOFFICIAL: ShazamIO imitates the Shazam app and almost certainly breaks Apple's terms.
+    shazam_enabled: bool = False
+    shazam_monthly_limit: int = 50  # most Shazam requests this app will make in a month
     local_fingerprints_enabled: bool = True  # private library of tracks you confirmed
     remember_confirmed: bool = True  # store a track's fingerprint when you apply its name
 

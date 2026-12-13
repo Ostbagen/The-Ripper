@@ -185,3 +185,22 @@ def test_release_lengths_guide_split_proposals(core, make_session):
     added = core.apply_suggestions(session, found, "release-length")
     assert added == 2 and session.segments[1].method == "release-length"
     assert core.apply_suggestions(session, found, "release-length") == 0, "no duplicates"
+
+
+def test_shazam_is_hidden_until_enabled_and_warned_about_in_settings(core, make_session):
+    from ripper.ui.pages import SettingsPage
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    session = album_session(make_session)
+    assert IdentifyDialog(core, session).shazam.isHidden(), "off by default: no checkbox at all"
+    page = SettingsPage(core)
+    page.refresh()
+    assert not page.shazam.isChecked()
+    warning = page.shazam_warning.text()
+    assert "WARNING" in warning and "Apple" in warning and "Off by default" in warning
+    core.settings.shazam_enabled = True
+    dialog = IdentifyDialog(core, session)
+    dialog.show()
+    app.processEvents()
+    assert dialog.shazam.isVisible() and not dialog.shazam.isChecked(), "never ticked for you"
+    dialog.close()

@@ -20,6 +20,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Unofficial and off by default: see docs/PROVIDERS.md before installing.
+shazam = ["shazamio>=0.9"]
 dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.10"]
 
 [project.gui-scripts]

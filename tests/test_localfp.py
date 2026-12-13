@@ -337,3 +337,214 @@ def test_the_clip_comes_from_the_steadiest_stretch_not_a_quiet_gap(make_session)
     assert 25 <= at <= 60, at
     audio, _ = sf.read(io.BytesIO(clip))
     assert float(np.abs(audio).max()) > 0.3, "the clip holds the loud part"
+
+
+# -- landmark matcher --------------------------------------------------------------
+
+
+def tune(seed, seconds=60, rate=RATE):
+    """A synthetic melody: random notes with harmonics. Stands in for music in these tests."""
+    rng = np.random.default_rng(seed)
+    out = np.zeros(int(seconds * rate), np.float32)
+    t = 0.0
+    while t < seconds:
+        d = float(rng.choice([0.25, 0.5, 0.75]))
+        f = 220 * 2 ** (int(rng.integers(0, 24)) / 12)
+        n = int(d * rate)
+        x = np.arange(n) / rate
+        note = sum(np.sin(2 * np.pi * f * k * x) / k for k in (1, 2, 3, 4)) * np.hanning(n)
+        i = int(t * rate)
+        out[i : i + n] += (note[: len(out) - i] * 0.2).astype(np.float32)
+        t += d
+    return out
+
+
+def marks_of(audio, rate=RATE):
+    from ripper.analysis import landmarks
+
+    return landmarks.landmarks(audio, rate)
+
+
+@pytest.fixture
+def library(db):
+    for seed, name in ((1, "Tune One"), (2, "Tune Two"), (4, "Tune Four")):
+        localprint.remember(db, (), 60.0, name, "Band", "Album", "", "manual", marks_of(tune(seed)))
+    return db
+
+
+def test_landmarks_recognise_noisy_quiet_and_resampled_copies(library):
+    rng = np.random.default_rng(9)
+    one = tune(1)
+    segment = one[10 * RATE : 30 * RATE]
+    cases = {
+        "noisy": segment + rng.normal(0, 0.05, len(segment)).astype(np.float32),
+        "quiet": segment * 0.3,
+        "slightly fast": np.interp(np.arange(0, 20 * RATE, 1.003), np.arange(len(one)), one).astype(
+            np.float32
+        )[: 20 * RATE],
+    }
+    for label, audio in cases.items():
+        found = localprint.find_landmarks(library, *marks_of(audio))
+        assert found and found[0].title == "Tune One", label
+        assert found[0].source == "library"
+    two_at_48k = tune(2, 60, 48000)[5 * 48000 : 25 * 48000]
+    found = localprint.find_landmarks(library, *marks_of(two_at_48k, 48000))
+    assert found and found[0].title == "Tune Two", "a different sample rate still matches"
+
+
+def test_landmarks_say_nothing_for_a_stranger(library):
+    assert localprint.find_landmarks(library, *marks_of(tune(3, 20))) == []
+    assert localprint.find_landmarks(library, [], []) == []
+
+
+def test_remembering_the_same_track_renames_it_instead_of_duplicating(library):
+    before = library.fingerprint_count()
+    fid = localprint.remember(
+        library, (), 60.0, "Tune One (remaster)", "Band", "", "", "confirmed", marks_of(tune(1))
+    )
+    assert library.fingerprint_count() == before and fid is not None
+    found = localprint.find_landmarks(library, *marks_of(tune(1)[5 * RATE : 25 * RATE]))
+    assert found[0].title == "Tune One (remaster)"
+
+
+def test_forgetting_removes_landmarks_too(library):
+    library.forget_fingerprints()
+    assert localprint.find_landmarks(library, *marks_of(tune(1)[: 20 * RATE])) == []
+
+
+def test_landmarks_work_through_the_pipeline_without_fpcalc(core, tmp_path, monkeypatch):
+    """Remember three tunes, then recognise a second capture of them, with no fpcalc at all."""
+    from conftest import pcm24
+
+    from ripper.storage.session import Session
+    from ripper.wav import WavWriter
+
+    def fail(*a, **k):
+        raise fingerprint.FingerprintError("fpcalc is not available in this test")
+
+    monkeypatch.setattr(fingerprint, "fingerprint_region", fail)
+
+    def capture(folder, offset):
+        parts = [tune(s, 75)[offset * RATE :] for s in (1, 2, 4)]
+        audio = np.concatenate([np.pad(p, (0, 75 * RATE - len(p))) for p in parts])
+        session = Session.create(tmp_path / folder, samplerate=RATE)
+        writer = WavWriter(session.master, RATE, 2, "int24")
+        writer.write(pcm24(np.column_stack([audio, audio])))
+        writer.close()
+        session.finalise(len(audio), "complete")
+        session.add_split(75 * RATE)
+        session.add_split(150 * RATE)
+        return session
+
+    first = capture("a", 0)
+    for i, name in enumerate(("One", "Two", "Four")):
+        first.set_track_field(i, "title", name)
+    done = threading.Event()
+    core.remember_tracks(first, None, "manual", lambda n: done.set())
+    assert done.wait(60) and core.db.fingerprint_count() == 3
+    core.settings.acoustid_enabled = False
+    second = capture("b", 4)  # the same music, each track starting 4 s later
+    results, summary = run(core, second)
+    assert [results[i][0].title for i in range(3)] == ["One", "Two", "Four"]
+    assert "library 3" in summary
+
+
+# -- ShazamIO (unofficial, opt-in) -------------------------------------------------
+
+
+SHAZAM_REPLY = {
+    "matches": [{"id": "1"}],
+    "track": {
+        "title": "Heard Song",
+        "subtitle": "The Band",
+        "sections": [
+            {
+                "type": "SONG",
+                "metadata": [
+                    {"title": "Album", "text": "Night Signals"},
+                    {"title": "Released", "text": "1979"},
+                ],
+            }
+        ],
+    },
+}
+
+
+def test_shazam_reply_parsing():
+    from ripper.intelligence import shazam
+
+    found = shazam.parse(SHAZAM_REPLY)
+    assert (found.title, found.artist, found.album_titles) == (
+        "Heard Song",
+        "The Band",
+        ("Night Signals",),
+    )
+    assert found.source == "shazam" and not found.scored and "1979" in found.note
+    assert shazam.parse({"matches": []}) is None
+    assert shazam.parse({"matches": [{}], "track": {}}) is None
+    with pytest.raises(shazam.ShazamError):
+        shazam.parse("<html>")
+
+
+def test_shazam_failures_never_escape_as_other_exceptions():
+    from ripper.intelligence import shazam
+
+    async def boom(clip):
+        raise ValueError("bad content type")
+
+    with pytest.raises(shazam.ShazamError, match="ValueError"):
+        shazam.Shazam(recognizer=boom).recognize(b"x")
+
+
+def test_shazam_is_off_by_default_and_needs_opt_in(core):
+    from ripper.core.coordinator import ProviderDisabled
+
+    assert Settings().shazam_enabled is False
+    with pytest.raises(ProviderDisabled, match="switched off"):
+        core.providers("shazam")
+    core.settings.shazam_enabled = True
+    core.settings.offline_mode = True
+    with pytest.raises(ProviderDisabled, match="Offline"):
+        core.providers("shazam")
+
+
+def test_shazam_is_asked_only_when_ticked_before_audd_and_stops_on_failure(
+    core, make_session, server, monkeypatch
+):
+    from ripper.intelligence import shazam
+
+    session = three_tracks(make_session)
+    monkeypatch.setattr(
+        fingerprint,
+        "fingerprint_region",
+        lambda *a, **k: (_ for _ in ()).throw(fingerprint.FingerprintError("none")),
+    )
+    core.settings.local_fingerprints_enabled = False
+    core.settings.acoustid_enabled = False
+    core.settings.shazam_enabled = True
+    calls = []
+
+    async def fake(clip):
+        calls.append(len(clip))
+        return SHAZAM_REPLY if len(calls) == 1 else {"matches": []}
+
+    core.providers("shazam").shazam = shazam.Shazam(recognizer=fake)
+    from ripper.core.coordinator import ProviderDisabled
+
+    with pytest.raises(ProviderDisabled):  # not ticked, so no source is on at all
+        run(core, session)
+    assert not calls
+    results, summary = run(core, session, use_shazam=True)
+    assert len(calls) == 3, "one request per track, no retries"
+    assert results[0][0].source == "shazam" and results[0][0].title == "Heard Song"
+    assert results[1] != [] or "did not recognise" in results[1]
+    assert core.db.requests_this_month("shazam") == 3 and "Shazam 1" in summary
+
+    async def blocked(clip):
+        raise RuntimeError("403 Forbidden")
+
+    calls.clear()
+    core.providers("shazam").shazam = shazam.Shazam(recognizer=blocked)
+    results, summary = run(core, session, use_shazam=True)
+    assert core.db.requests_this_month("shazam") == 4, "stopped after the first failure"
+    assert "Shazam was stopped" in summary

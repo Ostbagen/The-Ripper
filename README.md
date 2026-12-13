@@ -98,6 +98,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PLAN.md](docs/PLAN.md
 - Online metadata: see `docs/PROVIDERS.md`.
 - Lyrics (LRC, embedded, sidecar; online LRCLIB is opt-in, off by default) and the beets bridge (`ripper.core.beets`, no UI) are tested against local fixtures and a stub only.
 - Recognition needs `fpcalc` (Chromaprint): if it is not on your PATH, the app downloads the official v1.5.1 build once into its own tools folder (checksum-pinned; Windows, macOS and x86-64 Linux; not tested on real Windows/macOS), or set `FPCALC`. It also needs your own AcoustID key; it is off by default and only fingerprints are sent. Verified with the real `fpcalc` locally and a fake AcoustID server only.
+- Optional, **unofficial** Shazam lookups (ShazamIO, `pip install the-ripper[shazam]`) imitate the Shazam app and almost certainly break Apple's terms; off by default with a warning in Settings; never tested against the live service.
+- The local library now also uses a pure-Python landmark matcher (no `fpcalc` needed), tested on synthetic audio only.
 - audD recognition is paid, opt-in and uploads audio; it was written from audD's docs and tested only against a local fake server. The local fingerprint library's match thresholds were set on synthetic audio, not real vinyl.
 
 ## Licence

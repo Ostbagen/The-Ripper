@@ -17,6 +17,7 @@ AcoustID. Results are suggestions, and only a very close match is ticked for you
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -32,6 +33,14 @@ DURATION_TOLERANCE = 0.12  # a recording and its copy differ little in length
 MAX_BER = 0.30  # above this, not considered a match at all
 CONFIDENT_BER = 0.15  # at or below this, the suggestion is ticked for you
 SAME_BER = 0.12  # when remembering: this close means "already known"
+
+# Landmark matching (analysis/landmarks.py). Counts are hash pairs that agree on one time
+# offset within a 15 s window. Chosen on synthetic audio only; not measured on real records.
+WINDOW_FRAMES = 470  # 15 s of 32 ms frames
+OFFSET_BIN = 3  # frames: absorbs slight speed drift inside a window
+MIN_ALIGNED = 16  # fewer agreeing pairs than this is not a match
+FULL_SCORE_ALIGNED = 50  # score = aligned / this, capped at 1
+MARGIN = 2.0  # the best track must beat the runner-up by this factor
 
 _POP = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
 
@@ -117,18 +126,82 @@ def remember(
     album: str = "",
     recording_mbid: str = "",
     source: str = "manual",
+    marks: tuple[Sequence[int] | np.ndarray, Sequence[int] | np.ndarray] | None = None,
 ) -> int | None:
-    """Store a confirmed track. A near-identical one already stored is renamed, not duplicated."""
-    if not raw or not title.strip():
+    """Store a confirmed track. A near-identical one already stored is renamed, not duplicated.
+
+    ``raw`` (Chromaprint) and ``marks`` (landmark hashes and times) are each optional, but one
+    of them is needed.
+    """
+    have_marks = marks is not None and len(marks[0]) > 0
+    if not (raw or have_marks) or not title.strip():
         return None
-    for known in find(db, raw, duration):
-        if known.score >= 1.0 - 2.0 * SAME_BER:
-            db.update_fingerprint(
-                known.local_id,
-                title=title,
-                artist=artist,
-                album=album,
-                recording_mbid=recording_mbid,
+    same = [c for c in find(db, raw, duration) if c.score >= 1.0 - 2.0 * SAME_BER]
+    if have_marks:
+        assert marks is not None
+        same += [
+            c
+            for c in find_landmarks(db, *marks)
+            if c.score >= 1.0 - 2.0 * SAME_BER and c.local_id not in {k.local_id for k in same}
+        ]
+    if same:
+        fid = same[0].local_id
+        db.update_fingerprint(
+            fid, title=title, artist=artist, album=album, recording_mbid=recording_mbid
+        )
+    else:
+        fid = db.add_fingerprint(
+            pack(raw) if raw else b"", duration, title, artist, album, recording_mbid, source
+        )
+    if have_marks and not db.has_landmarks(fid):
+        assert marks is not None
+        db.add_landmarks(fid, *marks)
+    return fid
+
+
+def find_landmarks(
+    db: Database, hashes: Sequence[int] | np.ndarray, times: Sequence[int] | np.ndarray
+) -> list[Candidate]:
+    """Remembered tracks sharing landmark pairs with this audio at one consistent offset."""
+    if len(hashes) == 0:
+        return []
+    by_hash: dict[int, list[int]] = defaultdict(list)
+    for h, t in zip(hashes, times, strict=True):
+        by_hash[int(h)].append(int(t))
+    votes: Counter[tuple[int, int, int]] = Counter()  # (fid, window, offset bin)
+    for h, fid, t in db.landmark_hits(list(by_hash)):
+        for tq in by_hash[h]:
+            votes[(fid, tq // WINDOW_FRAMES, (t - tq) // OFFSET_BIN)] += 1
+    best: dict[int, int] = {}
+    for (fid, window, offset), n in votes.items():
+        aligned = n + votes.get((fid, window, offset + 1), 0)
+        best[fid] = max(best.get(fid, 0), aligned)
+    ranked = sorted(best.items(), key=lambda item: -item[1])
+    if not ranked or ranked[0][1] < MIN_ALIGNED:
+        return []
+    runner_up = ranked[1][1] if len(ranked) > 1 else 0
+    keep = [(fid, n) for fid, n in ranked if n >= MIN_ALIGNED and n * MARGIN >= ranked[0][1]]
+    if runner_up * MARGIN > ranked[0][1]:
+        keep = []  # two tracks fit equally well: say nothing rather than guess
+    rows = {int(r["id"]): r for r in db.fingerprint_rows([fid for fid, _ in keep])}
+    found = []
+    for fid, n in keep:
+        row = rows.get(fid)
+        if row is None:
+            continue
+        note = f"remembered from {row['source']}, {n} matching landmarks"
+        if row["hits"]:
+            note += f", used {row['hits']} time(s) before"
+        found.append(
+            Candidate(
+                min(1.0, n / FULL_SCORE_ALIGNED),
+                row["recording_mbid"],
+                row["title"],
+                row["artist"],
+                (row["album"],) if row["album"] else (),
+                source="library",
+                note=note,
+                local_id=fid,
             )
-            return known.local_id
-    return db.add_fingerprint(pack(raw), duration, title, artist, album, recording_mbid, source)
+        )
+    return found

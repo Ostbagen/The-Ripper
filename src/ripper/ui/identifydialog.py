@@ -26,7 +26,12 @@ from ripper.ui.widgets import button, label, table
 
 CONFIDENT = 0.9
 LIBRARY_CONFIDENT = 1.0 - 2.0 * localprint.CONFIDENT_BER
-SOURCES = {"library": "Your library", "acoustid": "AcoustID", "audd": "audD (paid)"}
+SOURCES = {
+    "library": "Your library",
+    "acoustid": "AcoustID",
+    "shazam": "Shazam (unofficial)",
+    "audd": "audD (paid)",
+}
 SHOWN = 3
 
 
@@ -76,6 +81,13 @@ class IdentifyDialog(QDialog):
         self.audd.setVisible(
             coordinator.settings.audd_enabled and not coordinator.settings.offline_mode
         )
+        self.shazam = QCheckBox(
+            "Also ask Shazam about tracks still unknown (UNOFFICIAL, breaks Apple's terms: "
+            "sends a ~12 s audio signature)"
+        )
+        self.shazam.setVisible(
+            coordinator.settings.shazam_enabled and not coordinator.settings.offline_mode
+        )
         self.grid = table(
             ["Apply", "Track", "Match", "Source", "Title", "Artist", "Album"],
             4,
@@ -109,6 +121,7 @@ class IdentifyDialog(QDialog):
                 "muted",
             )
         )
+        layout.addWidget(self.shazam)
         layout.addWidget(self.audd)
         layout.addWidget(self.run_button)
         layout.addWidget(self.status)
@@ -128,6 +141,7 @@ class IdentifyDialog(QDialog):
                 self.session,
                 lambda _id, found, summary: self.results.emit(found, summary),
                 use_audd=self.audd.isVisible() and self.audd.isChecked(),
+                use_shazam=self.shazam.isVisible() and self.shazam.isChecked(),
             )
         except ProviderDisabled as exc:
             self.status.setText(str(exc))

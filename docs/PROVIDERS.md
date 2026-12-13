@@ -8,7 +8,8 @@ Everything here is optional. Capture, playback and export never depend on it, an
 | MusicBrainz ws/2 | release search and lookup | implemented, **not verified against the live service** |
 | Cover Art Archive | cover images | implemented, **not verified against the live service** |
 | audD | whole-track recognition by audio clip | implemented, opt-in, **off by default**, **paid**; request/reply format taken from audD's docs, **not verified against the live service** |
-| Local fingerprint library | recognise tracks you confirmed before | implemented, on by default, offline; thresholds tuned on synthetic audio only |
+| Local fingerprint library | recognise tracks you confirmed before (landmark matcher + Chromaprint) | implemented, on by default, offline; thresholds tuned on synthetic audio only |
+| Shazam via ShazamIO | recognition by audio signature | **UNOFFICIAL, experimental, off by default**; imitates the Shazam app and almost certainly breaks Apple's terms; **not verified against the live service**; optional install |
 | LRCLIB | synced lyrics | implemented, opt-in and **off by default**, **not verified against the live service**; lyrics rights are your responsibility |
 | AcoustID | whole-track recognition | implemented, opt-in and **off by default**; needs your own key and `fpcalc`; request format checked against pyacoustid's source, **https endpoint and reply shape not verified live** |
 
@@ -53,7 +54,8 @@ real gap gives medium confidence; no gap gives low. Proposals are always for you
 
 ## Identify order and cost control
 For each track: (1) your **local fingerprint library**, free and offline; (2) **AcoustID**, if
-on; (3) **audD**, only if it is on *and* you tick "Also ask audD" for that run, and only for
+on; (3) **Shazam (unofficial)**, only if enabled in Settings *and* ticked for that run; a
+confident answer from it skips audD; (4) **audD**, only if it is on *and* you tick "Also ask audD" for that run, and only for
 tracks still unknown. A confident answer from an earlier source stops the search, so a track
 you have identified before never costs a request. audD requests are counted per month, a
 failed request still counts (it might be billed), the cap is set in Settings (default 30),
@@ -69,9 +71,33 @@ enabling. The standard endpoint gives no confidence score, so audD results are s
 system keychain (optional `keyring`), never from settings or logs. Whether audD really is more
 accurate than AcoustID has not been measured here.
 
+## Shazam through ShazamIO (unofficial, opt-in)
+Added on the owner's explicit request. ShazamIO (MIT, `pip install shazamio` or
+`pip install the-ripper[shazam]`) is a third-party reverse-engineered client. Read from its
+source on 14 Dec 2026: it posts a locally computed ~12 s audio signature (not the audio, as far
+as I could tell) to Shazam's private `amp.shazam.com` endpoint, and to be accepted it sends
+a fake old-Android `Dalvik/...` User-Agent and random device IDs (its comments say browser
+User-Agents are refused). Apple's Media Services terms say you may access its services only
+using Apple's software and may not circumvent its controls, so **using it almost certainly
+breaks Apple's terms**; it can stop working at any time; and it **does not follow this
+project's identifying-User-Agent rule** because the library makes its own requests (this
+exception was chosen by the owner). Safeguards kept: off by default and unticked every run,
+Settings shows a warning, per-month cap (default 50), one attempt per track (no retries),
+stops for the run after the first failure, never auto-applied (no score), offline mode
+blocks it. Verified here: its signature step accepts our FLAC/WAV clips (run locally).
+**Not verified:** the live service, the reply shape (taken from the library's own models),
+Windows/macOS wheels of its `shazamio-core` helper.
+
 ## Local fingerprint library
+Two matchers share one library. **Landmarks** (`analysis/landmarks.py`, pure numpy, no
+`fpcalc` needed): spectral peaks paired into hashes, matched by counting hashes that agree
+on one time offset inside 15 s windows. It tolerates noise, volume, EQ tilt, another sample
+rate and about 1% speed drift, on synthetic tunes. **Chromaprint** (below) is still used
+when `fpcalc` is available. Landmarks take roughly 1 MB of database per stored track.
+Neither has been measured on real vinyl or tape.
+
 Confirming a name in Identify (or pressing "Remember these tracks") stores the track's
-Chromaprint fingerprint and name in the library database. Later recordings are compared by bit
+fingerprints and name in the library database. Later recordings are compared by bit
 error rate at several time shifts, so a different pressing or a later start still matches.
 On synthetic test audio, hiss and crackle barely changed the score, but a copy played 1% fast
 sat at the edge of acceptance, so wrong-speed copies will not match (neither will they in

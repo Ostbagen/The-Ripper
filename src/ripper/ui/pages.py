@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from ripper.core import secrets
 from ripper.core.coordinator import Coordinator
 from ripper.core.playqueue import REPEAT_MODES, QueueItem
+from ripper.intelligence import shazam as shazam_service
 from ripper.storage import naming
 from ripper.ui.lyricspanel import LyricsPanel
 from ripper.ui.playback import PlayerBar
@@ -480,6 +481,13 @@ class SettingsPage(QWidget):
         self.audd_token.setAccessibleName("audD token")
         self.audd_limit = QSpinBox(minimum=0, maximum=100000, suffix=" requests / month")
         self.audd_limit.setAccessibleName("audD monthly request limit")
+        self.shazam = QCheckBox(
+            "Allow Shazam lookups through ShazamIO (UNOFFICIAL, breaks Apple's terms)"
+        )
+        self.shazam_warning = label("", "warning")
+        self.shazam_warning.setWordWrap(True)
+        self.shazam_limit = QSpinBox(minimum=0, maximum=100000, suffix=" requests / month")
+        self.shazam_limit.setAccessibleName("Shazam monthly request limit")
         self.local_prints = QCheckBox("Recognise tracks from my own library first (free, offline)")
         self.remember = QCheckBox("Remember a track in my library when I apply its name")
         self.library_count = label("", "muted")
@@ -494,6 +502,9 @@ class SettingsPage(QWidget):
         form.addRow("", self.audd)
         form.addRow("audD token", self.audd_token)
         form.addRow("audD limit", self.audd_limit)
+        form.addRow("", self.shazam)
+        form.addRow("", self.shazam_warning)
+        form.addRow("Shazam limit", self.shazam_limit)
         form.addRow("", self.local_prints)
         form.addRow("", self.remember)
         forget = button(
@@ -540,6 +551,17 @@ class SettingsPage(QWidget):
         self.audd_token.clear()
         self.audd_token.setPlaceholderText(
             "A token is set" if secrets.audd_token() else "Your audD token"
+        )
+        self.shazam.setChecked(s.shazam_enabled)
+        self.shazam_limit.setValue(s.shazam_monthly_limit)
+        self.shazam_warning.setText(
+            "WARNING: " + shazam_service.WARNING + " Off by default. The audio signature of "
+            "about 12 seconds per track is sent to Shazam. "
+            + (
+                "ShazamIO is installed."
+                if shazam_service.installed()
+                else "ShazamIO is not installed: run  pip install shazamio  first."
+            )
         )
         self.local_prints.setChecked(s.local_fingerprints_enabled)
         self.remember.setChecked(s.remember_confirmed)
@@ -595,6 +617,8 @@ class SettingsPage(QWidget):
         s.acoustid_enabled = self.acoustid.isChecked()
         s.audd_enabled = self.audd.isChecked()
         s.audd_monthly_limit = self.audd_limit.value()
+        s.shazam_enabled = self.shazam.isChecked()
+        s.shazam_monthly_limit = self.shazam_limit.value()
         s.local_fingerprints_enabled = self.local_prints.isChecked()
         s.remember_confirmed = self.remember.isChecked()
         notes = []

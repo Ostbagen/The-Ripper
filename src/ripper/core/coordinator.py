@@ -16,12 +16,13 @@ from typing import Any, Protocol
 import numpy as np
 
 from ripper import __version__
-from ripper.analysis import boundaries, fingerprint, fpcalc_install, peaks, silence
+from ripper.analysis import boundaries, fingerprint, fpcalc_install, landmarks, peaks, silence
 from ripper.core import secrets
 from ripper.core.jobs import JobContext, JobRunner
 from ripper.core.settings import Settings, config_dir
 from ripper.engine.client import EngineError, EngineTimeout
 from ripper.intelligence import localprint, lyrics, matching
+from ripper.intelligence import shazam as shazam_service
 from ripper.intelligence.acoustid import AcoustId, AcoustIdError
 from ripper.intelligence.audd import Audd, AuddError
 from ripper.intelligence.coverart import CoverArtArchive
@@ -59,6 +60,7 @@ class Providers:
     lyrics: Lrclib | None = None
     acoustid: AcoustId | None = None
     audd: Audd | None = None
+    shazam: shazam_service.Shazam | None = None
 
 
 class SaveError(RuntimeError):
@@ -173,6 +175,13 @@ class Coordinator:
                     "audD needs your token. Set it in Settings or in the "
                     f"{secrets.AUDD_ENV} environment variable."
                 )
+        if kind == "shazam":
+            if not s.shazam_enabled:
+                raise ProviderDisabled("Shazam (unofficial) is switched off in Settings.")
+            if not shazam_service.installed() and not self._injected:
+                raise ProviderDisabled(
+                    "Shazam needs the ShazamIO library. Install it with: pip install shazamio"
+                )
         if kind == "lyrics" and not s.online_lyrics_enabled:
             raise ProviderDisabled(
                 "Online lyrics are switched off. Turn them on in Settings if you want lookups."
@@ -194,6 +203,8 @@ class Coordinator:
             providers.acoustid and providers.acoustid.uses(secrets.acoustid_key())
         ):
             providers.acoustid = AcoustId(providers.client, secrets.acoustid_key())
+        if kind == "shazam" and providers.shazam is None and not self._injected:
+            providers.shazam = shazam_service.Shazam()
         providers.client.offline = s.offline_mode
         return providers
 
@@ -559,6 +570,7 @@ class Coordinator:
         session: Session,
         on_result: Callable[[str, dict[int, list[Candidate] | str], str], None],
         use_audd: bool = False,
+        use_shazam: bool = False,
     ) -> str:
         """Identify each included track, cheapest source first, in the background.
 
@@ -572,13 +584,15 @@ class Coordinator:
         notes: list[str] = []
         acoustid = self._optional("acoustid", notes)
         audd = self._optional("audd", notes) if use_audd else None
-        if not (s.local_fingerprints_enabled or acoustid or audd):
+        shazam = self._optional("shazam", notes) if use_shazam else None
+        if not (s.local_fingerprints_enabled or acoustid or audd or shazam):
             raise ProviderDisabled(
                 "No recognition source is on. Turn on the local fingerprint library, "
                 "AcoustID or audD in Settings. " + " ".join(notes)
             )
         service = acoustid.acoustid if acoustid else None
         paid = audd.audd if audd else None
+        unofficial = shazam.shazam if shazam else None
         master, session_id = session.master, session.id
         spans = [
             (i, seg.start, session.segment_end(i))
@@ -597,7 +611,8 @@ class Coordinator:
                     "Without fpcalc (Chromaprint) your library and AcoustID were skipped. "
                     f"Install it, or set {fingerprint.FPCALC_ENV} to its path."
                 )
-            used = {"library": 0, "acoustid": 0, "audd": 0}
+            used = {"library": 0, "acoustid": 0, "shazam": 0, "audd": 0}
+            shazam_ok = True
             online = True
             audd_ok = True
             acoustid_ok = True
@@ -613,8 +628,8 @@ class Coordinator:
                         fp = fingerprint.fingerprint_region(master, start, end, fpcalc)
                 except fingerprint.FingerprintError as exc:
                     reasons.append(str(exc))
-                if fp and s.local_fingerprints_enabled:
-                    found = localprint.find(self.db, fp.raw, fp.duration)
+                if s.local_fingerprints_enabled:
+                    found = self._local_matches(master, start, end, fp, session.samplerate, reasons)
                     used["library"] += bool(found)
                 done = bool(found) and found[0].score >= confident_local
                 if fp and service and online and acoustid_ok and not done:
@@ -631,6 +646,43 @@ class Coordinator:
                         if isinstance(exc, AcoustIdError) and exc.key_rejected:
                             acoustid_ok = False  # every further lookup would fail too
                             notes.append("AcoustID was stopped for this run: " + str(exc))
+                if unofficial and online and shazam_ok and not done:
+                    left = s.shazam_monthly_limit - self.db.requests_this_month("shazam")
+                    if left <= 0:
+                        reasons.append(
+                            f"Shazam monthly limit of {s.shazam_monthly_limit} requests reached"
+                        )
+                    else:
+                        try:
+                            clip, at = fingerprint.clip_with_position(master, start, end, 12.0)
+                            self.db.count_request("shazam")
+                            heard_by_shazam = unofficial.recognize(clip, job.cancelled)
+                            where = f"{int(at) // 60}:{int(at) % 60:02d}"
+                            if heard_by_shazam:
+                                used["shazam"] += 1
+                                found.append(heard_by_shazam)
+                                done = True  # an answer: do not spend the paid service on it
+                                outcome = f"matched '{heard_by_shazam.title}'"
+                            else:
+                                outcome = "did not recognise it"
+                                reasons.append(
+                                    f"Shazam listened to 12 s from {where} and did not recognise it"
+                                )
+                            self.db.log(
+                                "info",
+                                f"Shazam (unofficial) {outcome}",
+                                session.label,
+                                f"Track {index + 1}: 12 s clip from {where}; {outcome}.",
+                            )
+                        except fingerprint.FingerprintError as exc:
+                            reasons.append(str(exc))
+                        except NetCancelled:
+                            raise
+                        except NetworkError as exc:
+                            reasons.append(str(exc))
+                            self.db.log("warning", "Shazam request failed", session.label, str(exc))
+                            shazam_ok = False  # blocked or broken: stop knocking for this run
+                            notes.append("Shazam was stopped for this run: " + str(exc))
                 if paid and online and audd_ok and not done:
                     left = s.audd_monthly_limit - self.db.requests_this_month("audd")
                     if left <= 0:
@@ -671,7 +723,8 @@ class Coordinator:
                                 notes.append("audD was stopped for this run: " + str(exc))
                 results[index] = found if found or not reasons else "; ".join(reasons)
             summary = (
-                f"library {used['library']}, AcoustID {used['acoustid']}, audD {used['audd']} "
+                f"library {used['library']}, AcoustID {used['acoustid']}, "
+                f"Shazam {used['shazam']}, audD {used['audd']} "
                 f"(audD this month: {self.db.requests_this_month('audd')} of "
                 f"{s.audd_monthly_limit})"
             )
@@ -679,6 +732,32 @@ class Coordinator:
             return f"Identified: {summary}"
 
         return self.jobs.submit("Identify tracks", session.label, work)
+
+    def _local_matches(
+        self,
+        master: Path,
+        start: int,
+        end: int,
+        fp: fingerprint.Fingerprint | None,
+        samplerate: int,
+        reasons: list[str],
+    ) -> list[Candidate]:
+        """Your own library: landmarks first (no fpcalc needed), then Chromaprint."""
+        found: list[Candidate] = []
+        long_enough = (end - start) / samplerate > 70
+        try:
+            marks = landmarks.region_landmarks(
+                master, start, end, 45.0, 10.0 if long_enough else 0.0
+            )
+            found += localprint.find_landmarks(self.db, *marks)
+        except (OSError, RuntimeError, ValueError) as exc:
+            reasons.append(f"landmark matching failed: {exc}")
+        if fp:
+            known = {c.local_id for c in found}
+            found += [
+                c for c in localprint.find(self.db, fp.raw, fp.duration) if c.local_id not in known
+            ]
+        return sorted(found, key=lambda c: -c.score)
 
     def _optional(self, kind: str, notes: list[str]) -> Providers | None:
         """A provider if it is on and usable, else None with the reason noted."""
@@ -699,6 +778,7 @@ class Coordinator:
         """Store the fingerprints of named tracks in your local library, in the background."""
         master = session.master
         album = session.album
+        samplerate = session.samplerate
         spans = [
             (
                 i,
@@ -718,13 +798,29 @@ class Coordinator:
             problems = 0
             for n, (_, start, end, title, artist, mbid) in enumerate(spans):
                 job.progress(n / max(1, len(spans)), title)
+                fp = None
                 try:
-                    fp = fingerprint.fingerprint_region(master, start, end, fpcalc)
+                    if fpcalc:
+                        fp = fingerprint.fingerprint_region(master, start, end, fpcalc)
                 except fingerprint.FingerprintError:
+                    pass
+                try:
+                    marks = landmarks.region_landmarks(master, start, end)
+                except (OSError, RuntimeError, ValueError):
+                    marks = None
+                if fp is None and (marks is None or not len(marks[0])):
                     problems += 1
                     continue
                 if localprint.remember(
-                    self.db, fp.raw, fp.duration, title, artist, album, mbid, source
+                    self.db,
+                    fp.raw if fp else (),
+                    fp.duration if fp else (end - start) / samplerate,
+                    title,
+                    artist,
+                    album,
+                    mbid,
+                    source,
+                    marks,
                 ):
                     stored += 1
             if on_done:

@@ -37,8 +37,8 @@ before touching anything online.
 - Do not call generic hiss reduction "Dolby". Do not apply RIAA equalisation blindly.
 - API keys stay out of logs and plain-text config.
 - Paid or audio-uploading services (audD) stay opt-in, off by default, capped per month, never auto-retried, and never ticked for the user.
-- Identify cheapest first: local fingerprint library, then AcoustID, then audD.
-- Always send an identifying User-Agent, respect rate limits, HTTPS only.
+- Identify cheapest first: local fingerprint library (landmarks, then Chromaprint), then AcoustID, then Shazam (unofficial), then audD.
+- Always send an identifying User-Agent, respect rate limits, HTTPS only. One owner-approved exception: ShazamIO (`intelligence/shazam.py`) makes its own requests imitating the Shazam app, breaks Apple's terms, and is opt-in, off by default, warned about in Settings. Add no other exceptions.
 
 ## Working style
 - Small increments; after each milestone report files changed, features, tests run, known
