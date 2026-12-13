@@ -172,7 +172,8 @@ class LyricsScreen(QWidget):
             self.album.setText(
                 (row["album"] or "") + (f"  ·  {row['year']}" if row["year"] else "")
             )
-            self._load_art(row.get("cover") or "")
+            cover = row["cover"] if "cover" in row.keys() else ""
+            self._load_art(cover or "")
         else:
             self.title.setText(title or (Path(path).stem if path else ""))
             self.artist.setText(artist)
