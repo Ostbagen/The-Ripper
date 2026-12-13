@@ -1,11 +1,19 @@
-"""The persistent player bar and the logic that connects it to the queue."""
+"""The persistent Spotify-style player bar and queue logic."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QSlider, QVBoxLayout
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ripper.core.coordinator import Coordinator, device_key
 from ripper.core.playqueue import PlayQueue, QueueItem
@@ -17,6 +25,7 @@ class PlayerBar(QFrame):
     queue_changed = Signal()
     position = Signal(str, int)  # path, frame
     failed = Signal(str)
+    now_playing = Signal(str, str)  # title, artist — for sidebar
 
     def __init__(self, coordinator: Coordinator) -> None:
         super().__init__()
@@ -27,18 +36,40 @@ class PlayerBar(QFrame):
         self._status: dict[str, Any] = {}
         self._devices: list[dict[str, Any]] = []
 
-        self.title = label("Nothing playing")
-        self.artist = label("", "muted")
+        # ── Left: art + metadata ──────────────────────────────
+        self.art = QLabel("♪")
+        self.art.setObjectName("player-art")
+        self.art.setFixedSize(56, 56)
+        self.art.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.title = label("Nothing playing", "player-title")
+        self.artist = label("", "player-artist")
         names = QVBoxLayout()
+        names.setSpacing(2)
+        names.setContentsMargins(0, 4, 0, 4)
         names.addWidget(self.title)
         names.addWidget(self.artist)
+        names.addStretch(1)
 
-        self.play_button = button("Play", self.toggle, "primary", "Play or pause (Space)")
+        left = QHBoxLayout()
+        left.setSpacing(12)
+        left.addWidget(self.art)
+        left.addLayout(names, 1)
+
+        # ── Centre: transport + progress ─────────────────────
+        self.prev_btn = button("⏮", self.previous, "transport", "Previous")
+        self.play_button = button("▶", self.toggle, "transport-play", "Play or pause (Space)")
+        self.next_btn = button("⏭", self.next, "transport", "Next")
+        self.stop_btn = button("⏹", self.stop, "transport", "Stop")
+
         transport = QHBoxLayout()
-        transport.addWidget(button("Previous", self.previous))
+        transport.setSpacing(6)
+        transport.addStretch(1)
+        transport.addWidget(self.prev_btn)
         transport.addWidget(self.play_button)
-        transport.addWidget(button("Stop", self.stop))
-        transport.addWidget(button("Next", self.next))
+        transport.addWidget(self.next_btn)
+        transport.addWidget(self.stop_btn)
+        transport.addStretch(1)
 
         self.elapsed = label("0:00", "muted")
         self.total = label("0:00", "muted")
@@ -47,35 +78,52 @@ class PlayerBar(QFrame):
         self.seek.setRange(0, 1000)
         self.seek.sliderReleased.connect(self._seek)
         progress = QHBoxLayout()
+        progress.setSpacing(8)
         progress.addWidget(self.elapsed)
         progress.addWidget(self.seek, 1)
         progress.addWidget(self.total)
+
         centre = QVBoxLayout()
+        centre.setSpacing(4)
         centre.addLayout(transport)
         centre.addLayout(progress)
 
+        # ── Right: volume + device + queue ───────────────────
         self.volume = QSlider(Qt.Orientation.Horizontal)
         self.volume.setAccessibleName("Volume")
         self.volume.setRange(0, 100)
         self.volume.setValue(round(coordinator.settings.volume * 100))
-        self.volume.setFixedWidth(110)
+        self.volume.setFixedWidth(100)
         self.volume.valueChanged.connect(self._volume)
+
         self.output = QComboBox()
         self.output.setAccessibleName("Output device")
-        self.output.setMaximumWidth(220)
+        self.output.setMaximumWidth(180)
         self.output.activated.connect(self._pick_output)
 
+        self.queue_btn = button("☰", self._toggle_queue_hint, "transport", "Queue")
+
+        right = QHBoxLayout()
+        right.setSpacing(10)
+        right.addWidget(label("🔊", "muted"))
+        right.addWidget(self.volume)
+        right.addWidget(self.output)
+        right.addWidget(self.queue_btn)
+
+        # ── Assemble ──────────────────────────────────────────
         layout = QHBoxLayout(self)
-        layout.addLayout(names, 2)
-        layout.addLayout(centre, 4)
-        layout.addWidget(label("Volume", "muted"))
-        layout.addWidget(self.volume)
-        layout.addWidget(self.output)
+        layout.setContentsMargins(16, 10, 16, 10)
+        layout.setSpacing(24)
+        layout.addLayout(left, 2)
+        layout.addLayout(centre, 5)
+        layout.addLayout(right, 2)
+
+    # ── Public API (unchanged contract) ───────────────────────
 
     def set_devices(self, devices: list[dict[str, Any]]) -> None:
         self._devices = [d for d in devices if d["outputs"]]
         self.output.clear()
-        self.output.addItem("System default output")
+        self.output.addItem("System default")
         for device in self._devices:
             self.output.addItem(f"{device['name']} ({device['hostapi']})")
             if device_key(device) == self.core.settings.output_device:
@@ -122,19 +170,23 @@ class PlayerBar(QFrame):
             return
         self.title.setText(item.title)
         self.artist.setText(item.artist)
+        self.now_playing.emit(item.title, item.artist)
         self._show(status)
 
     def toggle(self) -> None:
         if self.state == "playing":
             self._request("play_pause")
             self.state = "paused"
+            self.play_button.setText("▶")
         elif self.state == "paused":
             self._request("play_resume")
             self.state = "playing"
+            self.play_button.setText("⏸")
         elif item := self.queue.current or (self.queue.jump(0) if self.queue.items else None):
             self._start(item)
             self.queue_changed.emit()
-        self.play_button.setText("Pause" if self.state == "playing" else "Play")
+        else:
+            self.play_button.setText("▶")
 
     def stop(self) -> None:
         self._request("play_stop")
@@ -143,9 +195,12 @@ class PlayerBar(QFrame):
     def _reset(self) -> None:
         self.state = "stopped"
         self._status = {}
-        self.play_button.setText("Play")
+        self.play_button.setText("▶")
         self.seek.setValue(0)
         self.elapsed.setText("0:00")
+        self.title.setText("Nothing playing")
+        self.artist.setText("")
+        self.now_playing.emit("", "")
         self.position.emit("", 0)
 
     def next(self, finished: bool = False) -> None:
@@ -182,7 +237,7 @@ class PlayerBar(QFrame):
             return
         self._status = status
         self.state = status["state"]
-        self.play_button.setText("Pause" if self.state == "playing" else "Play")
+        self.play_button.setText("⏸" if self.state == "playing" else "▶")
         rate = status["samplerate"]
         length = max(1, status["frames"] - item.start)
         done = max(0, status["frame"] - item.start)
@@ -200,3 +255,7 @@ class PlayerBar(QFrame):
                 self.next(finished=True)
         elif event["event"] in ("playback_error", "engine_exited"):
             self._reset()
+
+    def _toggle_queue_hint(self) -> None:
+        # Placeholder — queue lives in LibraryPage for now; future popover
+        pass
