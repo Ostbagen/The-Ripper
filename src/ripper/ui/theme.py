@@ -158,10 +158,10 @@ QLabel#lyrics-title {{
 QLabel#lyrics-artist {{
     font-size: 14px;
     color: {MUTED};
-    background: transparent;
+    background: {SURFACE};
 }}
 QListWidget#lyrics-lines {{
-    background: transparent;
+    background: {SURFACE};
     border: none;
     outline: none;
     font-size: 18px;
