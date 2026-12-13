@@ -1,8 +1,8 @@
 """Acoustic fingerprints through Chromaprint's ``fpcalc`` program.
 
-``fpcalc`` is an external tool (it is not bundled). We run it on a short temporary WAV
-cut from the master, so the master is only ever read. Only the fingerprint, never the
-audio, is sent to a recognition service.
+``fpcalc`` is an external tool. It is not bundled; the app downloads it once if missing
+(see ``fpcalc_install``). We run it on a short temporary WAV cut from the master, so the
+master is only ever read. Only the fingerprint, never the audio, is sent to AcoustID.
 """
 
 from __future__ import annotations
@@ -33,11 +33,18 @@ class Fingerprint:
     raw: tuple[int, ...] = ()  # the same fingerprint as 32-bit numbers, for local matching
 
 
-def find_fpcalc() -> str | None:
+def find_fpcalc(tools_dir: Path | None = None) -> str | None:
+    """The FPCALC variable, then PATH, then the copy the app downloaded into ``tools_dir``."""
     configured = os.environ.get(FPCALC_ENV)
     if configured:
         return configured if Path(configured).is_file() else None
-    return shutil.which("fpcalc")
+    if found := shutil.which("fpcalc"):
+        return found
+    if tools_dir is not None:
+        own = tools_dir / ("fpcalc.exe" if os.name == "nt" else "fpcalc")
+        if own.is_file():
+            return str(own)
+    return None
 
 
 def parse_output(text: str) -> tuple[float, str]:

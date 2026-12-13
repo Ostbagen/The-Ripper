@@ -6,6 +6,7 @@ Call from one thread (the UI thread). Engine events must be forwarded to
 
 from __future__ import annotations
 
+import os
 import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -15,7 +16,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from ripper import __version__
-from ripper.analysis import boundaries, fingerprint, peaks, silence
+from ripper.analysis import boundaries, fingerprint, fpcalc_install, peaks, silence
 from ripper.core import secrets
 from ripper.core.jobs import JobContext, JobRunner
 from ripper.core.settings import Settings, config_dir
@@ -195,6 +196,35 @@ class Coordinator:
             providers.acoustid = AcoustId(providers.client, secrets.acoustid_key())
         providers.client.offline = s.offline_mode
         return providers
+
+    @property
+    def tools_dir(self) -> Path:
+        return self.cache_dir.parent / "tools"
+
+    def ensure_fpcalc(self, cancel: Callable[[], bool] = lambda: False) -> tuple[str | None, str]:
+        """fpcalc's path, downloading it once if it is missing. Returns (path, note)."""
+        if found := fingerprint.find_fpcalc(self.tools_dir):
+            return found, ""
+        if os.environ.get(fingerprint.FPCALC_ENV):
+            return None, f"{fingerprint.FPCALC_ENV} points to a file that does not exist."
+        if self._injected:  # tests supply their own providers and must never download
+            return None, ""
+        if self.settings.offline_mode:
+            return None, "fpcalc is missing and offline mode is on, so it was not downloaded."
+        try:
+            client = self._tool_client()
+            path = fpcalc_install.install(client, self.tools_dir, cancel)
+        except fpcalc_install.InstallError as exc:
+            self.db.log("warning", "fpcalc install failed", "", str(exc))
+            return None, str(exc)
+        self.db.log("info", f"Installed fpcalc {fpcalc_install.VERSION}", "", str(path))
+        return str(path), f"Downloaded fpcalc {fpcalc_install.VERSION} (one time)."
+
+    def _tool_client(self) -> HttpClient:
+        s = self.settings
+        client = HttpClient(f"The Ripper/{__version__} ( {s.contact.strip() or REPO_URL} )")
+        client.offline = s.offline_mode
+        return client
 
     @staticmethod
     def query_key(album: str, artist: str) -> str:
@@ -559,11 +589,13 @@ class Coordinator:
 
         def work(job: JobContext) -> str:
             results: dict[int, list[Candidate] | str] = {}
-            fpcalc = fingerprint.find_fpcalc()
+            fpcalc, tool_note = self.ensure_fpcalc(job.cancelled)
+            if tool_note:
+                notes.append(tool_note)
             if not fpcalc:
                 notes.append(
-                    "fpcalc (Chromaprint) was not found, so your library and AcoustID were "
-                    f"skipped. Install it or set {fingerprint.FPCALC_ENV} to its path."
+                    "Without fpcalc (Chromaprint) your library and AcoustID were skipped. "
+                    f"Install it, or set {fingerprint.FPCALC_ENV} to its path."
                 )
             used = {"library": 0, "acoustid": 0, "audd": 0}
             online = True
@@ -677,7 +709,7 @@ class Coordinator:
         ]
 
         def work(job: JobContext) -> str:
-            fpcalc = fingerprint.find_fpcalc()
+            fpcalc, _ = self.ensure_fpcalc(job.cancelled)
             stored = 0
             problems = 0
             for n, (_, start, end, title, artist, mbid) in enumerate(spans):

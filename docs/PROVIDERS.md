@@ -36,8 +36,10 @@ offline. The LRCLIB documentation states no rate limit or licensing terms; repor
 
 ## Recognition (AcoustID)
 Free for non-commercial use only (check before any commercial release), 3 requests per
-second, and designed for whole tracks. Needs `fpcalc` from Chromaprint, installed separately
-(it is not bundled; set `FPCALC` to its path if it is not on the PATH). `fpcalc` is run on a
+second, and designed for whole tracks. Needs `fpcalc` from Chromaprint. It is not bundled: if it is missing
+(and offline mode is off) the app downloads the official v1.5.1 build from the Chromaprint
+GitHub releases into its tools folder, after checking a pinned SHA-256 (`analysis/fpcalc_install.py`).
+Set `FPCALC` to use your own copy instead. `fpcalc` is run on a
 temporary clip cut from the master, which is only read. **Only the fingerprint and the track
 length are sent, never audio.** Your key is read from `RIPPER_ACOUSTID_KEY` or the system
 keychain (`keyring`: Windows Credential Manager, macOS Keychain, Linux Secret Service); it is never written to settings or

@@ -83,8 +83,9 @@ def parse(body: bytes) -> Candidate | None:
         text = f"audD reported an error. {message[:160]}".strip()
         if code in (900, 901):
             text = (
-                f"audD did not accept the token (error {code}). Check it in Settings: it must be "
-                "the api_token from dashboard.audd.io, entered in the audD token field and saved."
+                f"audD refused the request (error {code}): the token is missing or invalid, or "
+                "its free allowance is used up (a shared test token only allows about 10 "
+                "requests). Put your own api_token from dashboard.audd.io in Settings."
             )
         raise AuddError(text, code)
     result = data.get("result")
