@@ -41,11 +41,11 @@ external. `ripper.core.beets` can find `beet`, preview an import (`beet import -
 and run a quiet import that does not copy files or write tags unless asked. It was written
 from beets' CLI reference and tested only against a stub script, and it has no UI yet.
 
-## Licences to settle
-
-The repository has no licence yet. PySide6 and libsndfile are LGPL and PortAudio is
-permissive. `mutagen` (the usual Python tag library) is GPL, so adding it affects the
-licence the project can use.
+## Licence
+GPL-3.0-or-later (chosen 13 Dec 2026; personal, non-commercial use). PySide6 and libsndfile
+are LGPL and PortAudio is permissive, so all are compatible. Chromaprint's `fpcalc` is run as
+a separate program. GPL libraries such as `mutagen` are now allowed, though the FLAC writer is
+already our own. Service terms still apply on their own (AcoustID is non-commercial only).
 
 ## Roadmap
 
@@ -69,8 +69,7 @@ could not reach them), tag writing for MP3/other formats, and lyrics (below).
 None block the next step. These shape phase 2 and later:
 
 - Which operating system and audio interface do you record with?
-- Will The Ripper ever be sold? This decides AcoustID access and the licence.
-- Which licence should the public repository carry?
+- Licence decided 13 Dec 2026: GPL-3.0-or-later, non-commercial use. (Answered, not open.)
 
 Assumed until you say otherwise: Windows, macOS and Linux; personal, non-commercial
 use; English interface.

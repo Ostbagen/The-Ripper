@@ -7,7 +7,12 @@ name = "the-ripper"
 version = "0.1.0"
 description = "Format-aware music capture, restoration, identification and playback workstation"
 readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+classifiers = [
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+]
 dependencies = [
     "numpy>=1.26",
     "sounddevice>=0.5",

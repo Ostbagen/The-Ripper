@@ -99,3 +99,6 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PLAN.md](docs/PLAN.md
 - Lyrics (LRC, embedded, sidecar; online LRCLIB is opt-in, off by default) and the beets bridge (`ripper.core.beets`, no UI) are tested against local fixtures and a stub only.
 - Recognition needs `fpcalc` (Chromaprint) installed separately and your own AcoustID key; it is off by default and only fingerprints are sent. Verified with the real `fpcalc` locally and a fake AcoustID server only.
 - audD recognition is paid, opt-in and uploads audio; it was written from audD's docs and tested only against a local fake server. The local fingerprint library's match thresholds were set on synthetic audio, not real vinyl.
+
+## Licence
+GPL-3.0-or-later. See `LICENSE`. PySide6 (LGPL) and the other dependencies are compatible; `fpcalc` (Chromaprint, LGPL) is run as a separate program.

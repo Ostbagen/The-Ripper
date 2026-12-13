@@ -33,8 +33,7 @@ before touching anything online.
 - Never fake an integration. Mark things supported, experimental or unavailable, and say when
   provider code was not verified against the live service.
 - No scraping, no bundled lyrics. Online lyrics stay opt-in and off by default.
-- Verify a provider's API and terms before using it. Do not use GPL libraries such as `mutagen`
-  (licence not yet chosen; see `docs/PLAN.md`).
+- Verify a provider's API and terms before using it. The project is GPL-3.0-or-later (chosen 13 Dec 2026), so GPL dependencies are now allowed, but check each dependency's licence is GPLv3-compatible. Online services' own terms still apply (AcoustID: non-commercial).
 - Do not call generic hiss reduction "Dolby". Do not apply RIAA equalisation blindly.
 - API keys stay out of logs and plain-text config.
 - Paid or audio-uploading services (audD) stay opt-in, off by default, capped per month, never auto-retried, and never ticked for the user.
