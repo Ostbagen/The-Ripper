@@ -286,7 +286,9 @@ class LibraryPage(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, row["path"])
             self.list_view.addItem(item)
         if not recent:
-            self.list_view.addItem(QListWidgetItem("No tracks yet. Export a recording or add a folder."))
+            self.list_view.addItem(
+                QListWidgetItem("No tracks yet. Export a recording or add a folder.")
+            )
 
     def _reload_favorites(self) -> None:
         self.list_view.clear()

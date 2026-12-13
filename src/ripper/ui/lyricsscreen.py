@@ -215,14 +215,11 @@ class LyricsScreen(QWidget):
             )
             self.search_btn.setVisible(bool(self.path) and online)
             self.empty_msg.setText(
-                "No lyrics for this track"
-                if self.path
-                else "Play a track to see lyrics"
+                "No lyrics for this track" if self.path else "Play a track to see lyrics"
             )
             if self.path and not online:
                 self.empty_msg.setText(
-                    "No lyrics stored with this track.\n"
-                    "Enable online lyrics in Settings to search."
+                    "No lyrics stored with this track.\nEnable online lyrics in Settings to search."
                 )
             return
 

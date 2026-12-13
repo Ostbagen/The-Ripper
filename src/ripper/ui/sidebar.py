@@ -9,11 +9,9 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QSizePolicy,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
-    QWidget,
 )
 
 # (id, label, is_library_child)
@@ -125,7 +123,15 @@ class Sidebar(QFrame):
         self._current = page_id
         for pid, item in self._items.items():
             item.setSelected(pid == page_id)
-        if page_id in {"home", "favorites", "albums", "tracks", "album_artists", "artists", "genres"}:
+        if page_id in {
+            "home",
+            "favorites",
+            "albums",
+            "tracks",
+            "album_artists",
+            "artists",
+            "genres",
+        }:
             self._library.setExpanded(True)
 
     def set_now_playing(self, title: str, artist: str) -> None:

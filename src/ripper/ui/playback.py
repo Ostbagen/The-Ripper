@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QSlider,
     QVBoxLayout,
-    QWidget,
 )
 
 from ripper.core.coordinator import Coordinator, device_key
