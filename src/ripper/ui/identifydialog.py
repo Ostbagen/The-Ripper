@@ -9,20 +9,24 @@ from __future__ import annotations
 from collections import Counter
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QTableWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QTableWidgetItem, QVBoxLayout
 
 from ripper.core.coordinator import Coordinator, ProviderDisabled
-from ripper.intelligence.acoustid import Candidate
+from ripper.intelligence import localprint
+from ripper.intelligence.models import Candidate
 from ripper.storage.session import Session
 from ripper.ui.widgets import button, label, table
 
 CONFIDENT = 0.9
+LIBRARY_CONFIDENT = 1.0 - 2.0 * localprint.CONFIDENT_BER
+SOURCES = {"library": "Your library", "acoustid": "AcoustID", "audd": "audD (paid)"}
 SHOWN = 3
 
 
 class IdentifyDialog(QDialog):
-    results = Signal(object)
+    results = Signal(object, str)
     applied = Signal()
+    remembered = Signal(int)
     search_release = Signal(str, str)  # album, artist to prefill Find release
 
     def __init__(self, coordinator: Coordinator, session: Session, parent=None) -> None:
@@ -34,16 +38,31 @@ class IdentifyDialog(QDialog):
         self._job = ""
         self.status = label("", "muted")
         self.status.setWordWrap(True)
+        self.audd = QCheckBox(
+            "Also ask audD about tracks still unknown (PAID: uploads about 20 s of audio per track)"
+        )
+        self.audd.setVisible(
+            coordinator.settings.audd_enabled and not coordinator.settings.offline_mode
+        )
         self.grid = table(
-            ["Apply", "Track", "Match", "Title", "Artist", "Album"], 3, "Recognition suggestions"
+            ["Apply", "Track", "Match", "Source", "Title", "Artist", "Album"],
+            4,
+            "Recognition suggestions",
         )
         self.run_button = button("Identify tracks", self.run, "primary")
         self.apply_button = button("Apply ticked names", self.apply, "primary")
         self.apply_button.setEnabled(False)
+        self.remember_button = button(
+            "Remember these tracks",
+            self.remember,
+            tip="Store these tracks' fingerprints and names in your private library, so "
+            "they are recognised for free next time.",
+        )
         self.release_button = button("Use for release search", self.use_for_release)
         self.release_button.setEnabled(False)
         bottom = QHBoxLayout()
         bottom.addWidget(self.release_button)
+        bottom.addWidget(self.remember_button)
         bottom.addStretch(1)
         bottom.addWidget(button("Close", self.close))
         bottom.addWidget(self.apply_button)
@@ -51,29 +70,36 @@ class IdentifyDialog(QDialog):
         layout.addWidget(label("Identify tracks", "heading"))
         layout.addWidget(
             label(
-                "Each track's fingerprint is sent to AcoustID (free for non-commercial use). "
-                "Matches are suggestions: a high score on a live or remastered version can still "
-                "name the wrong release.",
+                "Tracks you confirmed before are matched from your own library first. If "
+                "AcoustID is on, a fingerprint (not audio) is sent for the rest. Matches are "
+                "suggestions: a live or remastered version can score high and still be the "
+                "wrong release.",
                 "muted",
             )
         )
+        layout.addWidget(self.audd)
         layout.addWidget(self.run_button)
         layout.addWidget(self.status)
         layout.addWidget(self.grid, 1)
         layout.addLayout(bottom)
         self.results.connect(self._show)
+        self.remembered.connect(
+            lambda n: self.status.setText(f"Remembered {n} track(s) in your library.")
+        )
         self._timer = QTimer(self, interval=400)
         self._timer.timeout.connect(self._poll)
 
     def run(self) -> None:
         try:
             self._job = self.core.identify_tracks(
-                self.session, lambda _id, found: self.results.emit(found)
+                self.session,
+                lambda _id, found, summary: self.results.emit(found, summary),
+                use_audd=self.audd.isVisible() and self.audd.isChecked(),
             )
         except ProviderDisabled as exc:
             self.status.setText(str(exc))
             return
-        self.status.setText("Fingerprinting and asking AcoustID…")
+        self.status.setText("Identifying…")
         self.run_button.setEnabled(False)
         self._timer.start()
 
@@ -86,7 +112,7 @@ class IdentifyDialog(QDialog):
         if job["status"] == "failed":
             self.status.setText(f"{job['message']}. Your recording is not affected.")
 
-    def _show(self, found: dict[int, list[Candidate] | str]) -> None:
+    def _show(self, found: dict[int, list[Candidate] | str], summary: str = "") -> None:
         self.grid.blockSignals(True)
         self.grid.setRowCount(0)
         self._rows = []
@@ -106,12 +132,15 @@ class IdentifyDialog(QDialog):
                 typed = any(segment.provenance.get(f) == "user" for f in ("title", "artist"))
                 tick = QTableWidgetItem()
                 tick.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
-                best = rank == 0 and cand.score >= CONFIDENT and not typed
+                best = rank == 0 and cand.scored and cand.score >= CONFIDENT and not typed
+                if cand.source == "library":
+                    best = rank == 0 and cand.score >= LIBRARY_CONFIDENT and not typed
                 tick.setCheckState(Qt.CheckState.Checked if best else Qt.CheckState.Unchecked)
                 self.grid.setItem(row, 0, tick)
                 cells = (
                     str(index + 1) + ("  (you typed a name)" if typed else ""),
-                    f"{cand.score:.0%}",
+                    f"{cand.score:.0%}" if cand.scored else "no score",
+                    SOURCES.get(cand.source, cand.source),
                     cand.title,
                     cand.artist,
                     ", ".join(cand.album_titles[:2]),
@@ -121,7 +150,7 @@ class IdentifyDialog(QDialog):
         self.grid.blockSignals(False)
         matched = len({i for i, _ in self._rows})
         self.status.setText(
-            f"{matched} of {len(found)} tracks have suggestions. "
+            f"{matched} of {len(found)} tracks have suggestions. {summary}. "
             + " ".join(notes[:4])
             + (" …" if len(notes) > 4 else "")
         )
@@ -139,15 +168,28 @@ class IdentifyDialog(QDialog):
             self.session.set_track_field(index, "title", cand.title, "acoustid")
             if cand.artist and cand.artist != self.session.album_artist:
                 self.session.set_track_field(index, "artist", cand.artist, "acoustid")
-            self.session.segments[index].recording_mbid = cand.recording_mbid
+            if cand.recording_mbid:
+                self.session.segments[index].recording_mbid = cand.recording_mbid
+            if cand.local_id:
+                self.core.db.count_fingerprint_hit(cand.local_id)
             count += 1
         try:
             self.session.save()
         except OSError as exc:
             self.status.setText(f"Could not save: {exc}")
             return
-        self.status.setText(f"Applied names to {count} track(s). Nothing is written to files yet.")
+        extra = ""
+        if chosen and self.core.settings.remember_confirmed:
+            self.core.remember_tracks(self.session, sorted(chosen), "confirmed")
+            extra = " They are being remembered in your library."
+        self.status.setText(
+            f"Applied names to {count} track(s). Nothing is written to files yet.{extra}"
+        )
         self.applied.emit()
+
+    def remember(self) -> None:
+        self.core.remember_tracks(self.session, None, "manual", lambda n: self.remembered.emit(n))
+        self.status.setText("Remembering the named tracks…")
 
     def use_for_release(self) -> None:
         albums = Counter(a for _, c in self._rows if c.score >= 0.5 for a in c.album_titles[:1])

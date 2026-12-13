@@ -20,11 +20,12 @@ from ripper.core import secrets
 from ripper.core.jobs import JobContext, JobRunner
 from ripper.core.settings import Settings, config_dir
 from ripper.engine.client import EngineError, EngineTimeout
-from ripper.intelligence import lyrics, matching
-from ripper.intelligence.acoustid import AcoustId, Candidate
+from ripper.intelligence import localprint, lyrics, matching
+from ripper.intelligence.acoustid import AcoustId
+from ripper.intelligence.audd import Audd, AuddError
 from ripper.intelligence.coverart import CoverArtArchive
 from ripper.intelligence.lyrics import Lrclib
-from ripper.intelligence.models import ArtworkFile, ArtworkImage, ReleaseInfo
+from ripper.intelligence.models import ArtworkFile, ArtworkImage, Candidate, ReleaseInfo
 from ripper.intelligence.musicbrainz import MusicBrainz
 from ripper.library import scanner
 from ripper.library.db import Database
@@ -56,6 +57,7 @@ class Providers:
     artwork: CoverArtArchive
     lyrics: Lrclib | None = None
     acoustid: AcoustId | None = None
+    audd: Audd | None = None
 
 
 class SaveError(RuntimeError):
@@ -162,6 +164,14 @@ class Coordinator:
                     "AcoustID needs your own key (free for non-commercial use). "
                     f"Set it in Settings or in the {secrets.ENV} environment variable."
                 )
+        if kind == "audd":
+            if not s.audd_enabled:
+                raise ProviderDisabled("audD is switched off in Settings.")
+            if not secrets.audd_token():
+                raise ProviderDisabled(
+                    "audD needs your token. Set it in Settings or in the "
+                    f"{secrets.AUDD_ENV} environment variable."
+                )
         if kind == "lyrics" and not s.online_lyrics_enabled:
             raise ProviderDisabled(
                 "Online lyrics are switched off. Turn them on in Settings if you want lookups."
@@ -177,6 +187,8 @@ class Coordinator:
             )
         providers = self._providers
         assert providers is not None
+        if kind == "audd" and providers.audd is None:
+            providers.audd = Audd(providers.client, secrets.audd_token())
         if kind == "acoustid" and providers.acoustid is None:
             providers.acoustid = AcoustId(providers.client, secrets.acoustid_key())
         providers.client.offline = s.offline_mode
@@ -513,45 +525,151 @@ class Coordinator:
     def identify_tracks(
         self,
         session: Session,
-        on_result: Callable[[str, dict[int, list[Candidate] | str]], None],
+        on_result: Callable[[str, dict[int, list[Candidate] | str], str], None],
+        use_audd: bool = False,
     ) -> str:
-        """Fingerprint each included track and ask AcoustID, in the background.
+        """Identify each included track, cheapest source first, in the background.
 
-        Results map track index to candidates, or to a plain-words reason it could not be
-        done. Nothing is applied here. Only fingerprints are sent, never audio.
+        Order: your own fingerprint library (free, offline), then AcoustID (free, sends a
+        fingerprint), then audD only if ``use_audd`` is set (paid, uploads a short clip) and
+        the monthly limit allows. A confident answer from one source stops the search, so
+        later, costlier sources are asked only about tracks still unknown. Results map the
+        track index to candidates or to a plain-words reason. Nothing is applied here.
         """
-        service = self.providers("acoustid").acoustid
-        assert service is not None
+        s = self.settings
+        notes: list[str] = []
+        acoustid = self._optional("acoustid", notes)
+        audd = self._optional("audd", notes) if use_audd else None
+        if not (s.local_fingerprints_enabled or acoustid or audd):
+            raise ProviderDisabled(
+                "No recognition source is on. Turn on the local fingerprint library, "
+                "AcoustID or audD in Settings. " + " ".join(notes)
+            )
+        service = acoustid.acoustid if acoustid else None
+        paid = audd.audd if audd else None
         master, session_id = session.master, session.id
         spans = [
-            (i, s.start, session.segment_end(i))
-            for i, s in enumerate(session.segments)
-            if s.include
+            (i, seg.start, session.segment_end(i))
+            for i, seg in enumerate(session.segments)
+            if seg.include
         ]
+        confident_local = 1.0 - 2.0 * localprint.CONFIDENT_BER
 
         def work(job: JobContext) -> str:
             results: dict[int, list[Candidate] | str] = {}
             fpcalc = fingerprint.find_fpcalc()
+            used = {"library": 0, "acoustid": 0, "audd": 0}
+            online = True
             for n, (index, start, end) in enumerate(spans):
                 if job.cancelled():
                     raise NetCancelled("cancelled")
                 job.progress(n / max(1, len(spans)), f"Track {index + 1}")
+                found: list[Candidate] = []
+                reasons: list[str] = []
+                fp = None
                 try:
                     fp = fingerprint.fingerprint_region(master, start, end, fpcalc)
-                    results[index] = service.lookup(fp.duration, fp.value, job.cancelled)
                 except fingerprint.FingerprintError as exc:
-                    results[index] = str(exc)
-                except NetCancelled:
-                    raise
-                except NetworkError as exc:
-                    results[index] = f"AcoustID could not be reached: {exc}"
-                    if isinstance(exc, Offline):
-                        break
-            on_result(session_id, results)
-            done = sum(1 for r in results.values() if isinstance(r, list) and r)
-            return f"Recognised {done} of {len(spans)} tracks"
+                    reasons.append(str(exc))
+                if fp and s.local_fingerprints_enabled:
+                    found = localprint.find(self.db, fp.raw, fp.duration)
+                    used["library"] += bool(found)
+                done = bool(found) and found[0].score >= confident_local
+                if fp and service and online and not done:
+                    try:
+                        heard = service.lookup(fp.duration, fp.value, job.cancelled)
+                        used["acoustid"] += bool(heard)
+                        found = sorted([*found, *heard], key=lambda c: -c.score)
+                        done = bool(heard) and heard[0].score >= 0.9
+                    except NetCancelled:
+                        raise
+                    except NetworkError as exc:
+                        reasons.append(f"AcoustID could not be reached: {exc}")
+                        online = not isinstance(exc, Offline)
+                if paid and online and not done:
+                    left = s.audd_monthly_limit - self.db.requests_this_month("audd")
+                    if left <= 0:
+                        reasons.append(
+                            f"audD monthly limit of {s.audd_monthly_limit} requests reached"
+                        )
+                    else:
+                        try:
+                            clip = fingerprint.clip_flac(master, start, end)
+                            self.db.count_request("audd")  # counted first: a failure may bill
+                            heard_by_ear = paid.recognize(clip, job.cancelled)
+                            if heard_by_ear:
+                                used["audd"] += 1
+                                found.append(heard_by_ear)
+                        except fingerprint.FingerprintError as exc:
+                            reasons.append(str(exc))
+                        except NetCancelled:
+                            raise
+                        except (AuddError, NetworkError) as exc:
+                            reasons.append(f"audD: {exc}")
+                results[index] = found if found or not reasons else "; ".join(reasons)
+            summary = (
+                f"library {used['library']}, AcoustID {used['acoustid']}, audD {used['audd']} "
+                f"(audD this month: {self.db.requests_this_month('audd')} of "
+                f"{s.audd_monthly_limit})"
+            )
+            on_result(session_id, results, " ".join(notes + [summary]))
+            return f"Identified: {summary}"
 
         return self.jobs.submit("Identify tracks", session.label, work)
+
+    def _optional(self, kind: str, notes: list[str]) -> Providers | None:
+        """A provider if it is on and usable, else None with the reason noted."""
+        try:
+            providers = self.providers(kind)
+        except ProviderDisabled as exc:
+            notes.append(str(exc))
+            return None
+        return providers
+
+    def remember_tracks(
+        self,
+        session: Session,
+        indices: Sequence[int] | None = None,
+        source: str = "manual",
+        on_done: Callable[[int], None] | None = None,
+    ) -> str:
+        """Store the fingerprints of named tracks in your local library, in the background."""
+        master = session.master
+        album = session.album
+        spans = [
+            (
+                i,
+                seg.start,
+                session.segment_end(i),
+                seg.title,
+                seg.artist or session.album_artist,
+                seg.recording_mbid,
+            )
+            for i, seg in enumerate(session.segments)
+            if seg.include and seg.title and (indices is None or i in indices)
+        ]
+
+        def work(job: JobContext) -> str:
+            fpcalc = fingerprint.find_fpcalc()
+            stored = 0
+            problems = 0
+            for n, (_, start, end, title, artist, mbid) in enumerate(spans):
+                job.progress(n / max(1, len(spans)), title)
+                try:
+                    fp = fingerprint.fingerprint_region(master, start, end, fpcalc)
+                except fingerprint.FingerprintError:
+                    problems += 1
+                    continue
+                if localprint.remember(
+                    self.db, fp.raw, fp.duration, title, artist, album, mbid, source
+                ):
+                    stored += 1
+            if on_done:
+                on_done(stored)
+            extra = f" ({problems} could not be fingerprinted)" if problems else ""
+            return f"Remembered {stored} track(s){extra}"
+
+        return self.jobs.submit("Remember tracks", session.label, work)
 
     def apply_suggestions(
         self,

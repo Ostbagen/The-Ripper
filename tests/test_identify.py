@@ -45,7 +45,12 @@ def core(tmp_path, server, monkeypatch):
         AcoustId(client, "test-key", base=server.url + "/v2"),
     )
     engine = EngineClient(lambda e: None, env={"RIPPER_AUDIO_BACKEND": "fake"})
-    settings = Settings(library_root=str(tmp_path / "lib"), samplerate=RATE, acoustid_enabled=True)
+    settings = Settings(
+        library_root=str(tmp_path / "lib"),
+        samplerate=RATE,
+        acoustid_enabled=True,
+        local_fingerprints_enabled=False,
+    )
     coordinator = Coordinator(
         settings,
         Database(tmp_path / "db.sqlite"),
@@ -130,16 +135,16 @@ def test_identify_review_and_protect_typed_names(core, make_session, server, mon
 def test_recognition_is_off_until_enabled_and_needs_a_key(core, monkeypatch, make_session):
     session = album_session(make_session)
     core.settings.acoustid_enabled = False
-    with pytest.raises(ProviderDisabled, match="switched off"):
+    with pytest.raises(ProviderDisabled, match="No recognition source is on"):
         core.identify_tracks(session, lambda *_: None)
     core.settings.acoustid_enabled = True
     monkeypatch.delenv(secrets.ENV)
     monkeypatch.setattr(secrets, "_keyring", lambda: None)
-    with pytest.raises(ProviderDisabled, match="your own key"):
+    with pytest.raises(ProviderDisabled, match="No recognition source is on"):
         core.identify_tracks(session, lambda *_: None)
     core.settings.offline_mode = True
     monkeypatch.setenv(secrets.ENV, "k")
-    with pytest.raises(ProviderDisabled, match="Offline"):
+    with pytest.raises(ProviderDisabled, match="No recognition source is on"):
         core.identify_tracks(session, lambda *_: None)
 
 

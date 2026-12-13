@@ -49,6 +49,10 @@ class Settings:
     artwork_enabled: bool = True
     online_lyrics_enabled: bool = False
     acoustid_enabled: bool = False  # sends fingerprints (not audio) to AcoustID
+    audd_enabled: bool = False  # PAID; uploads ~20 s of audio per track to audD
+    audd_monthly_limit: int = 30  # most audD requests this app will make in a calendar month
+    local_fingerprints_enabled: bool = True  # private library of tracks you confirmed
+    remember_confirmed: bool = True  # store a track's fingerprint when you apply its name
 
     @property
     def sessions_dir(self) -> Path:

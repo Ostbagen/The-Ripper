@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QPlainTextEdit,
+    QSpinBox,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -263,6 +264,17 @@ class SettingsPage(QWidget):
         self.acoustid_key = QLineEdit(placeholderText="Your AcoustID key")
         self.acoustid_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.acoustid_key.setAccessibleName("AcoustID key")
+        self.audd = QCheckBox(
+            "Allow audD recognition (PAID, uploads about 20 s of audio per track)"
+        )
+        self.audd_token = QLineEdit(placeholderText="Your audD token")
+        self.audd_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.audd_token.setAccessibleName("audD token")
+        self.audd_limit = QSpinBox(minimum=0, maximum=100000, suffix=" requests / month")
+        self.audd_limit.setAccessibleName("audD monthly request limit")
+        self.local_prints = QCheckBox("Recognise tracks from my own library first (free, offline)")
+        self.remember = QCheckBox("Remember a track in my library when I apply its name")
+        self.library_count = label("", "muted")
         self.contact = QLineEdit(placeholderText="Optional email or web address")
         self.contact.setAccessibleName("Contact for the User-Agent")
         form.addRow("Network", self.offline)
@@ -271,19 +283,30 @@ class SettingsPage(QWidget):
         form.addRow("", self.online_lyrics)
         form.addRow("", self.acoustid)
         form.addRow("AcoustID key", self.acoustid_key)
+        form.addRow("", self.audd)
+        form.addRow("audD token", self.audd_token)
+        form.addRow("audD limit", self.audd_limit)
+        form.addRow("", self.local_prints)
+        form.addRow("", self.remember)
+        forget = button(
+            "Forget my fingerprint library",
+            self.forget_library,
+            tip="Deletes the remembered fingerprints and names. Your recordings are not touched.",
+        )
+        form.addRow(self.library_count, forget)
         form.addRow("Contact", self.contact)
         layout = QVBoxLayout(self)
         layout.addWidget(label("Settings", "heading"))
         layout.addLayout(form)
         layout.addWidget(button("Save settings", self.save, "primary"))
         note = label(
-            "Your audio never leaves this computer. A lookup happens only when you press "
-            "Search in Find release, Find cover art or Find lyrics online. Release searches "
-            "send the album, artist, barcode or catalogue number to MusicBrainz and then read "
-            "releases' track lists; lyrics lookups send the title, artist, album and length "
-            "to LRCLIB. The contact address, if given, is added to the program's "
-            "identification so the service can reach you. Capture, playback and export work "
-            "with no network at all.",
+            "Nothing goes online unless you press a button that says so. Release searches send "
+            "the album, artist, barcode or catalogue number to MusicBrainz and then read the "
+            "releases' track lists. Lyrics lookups send title, artist, album and length to "
+            "LRCLIB. AcoustID receives audio fingerprints, not audio. audD is the exception: "
+            "if you turn it on, about 20 s of audio per track is uploaded, and it costs money. "
+            "The contact address, if given, is added to the program's identification. Capture, "
+            "playback, export and your local fingerprint library work with no network at all.",
             "muted",
         )
         note.setWordWrap(True)
@@ -300,6 +323,18 @@ class SettingsPage(QWidget):
         self.online_lyrics.setChecked(s.online_lyrics_enabled)
         self.acoustid.setChecked(s.acoustid_enabled)
         self.acoustid_key.clear()
+        self.audd.setChecked(s.audd_enabled)
+        self.audd_limit.setValue(s.audd_monthly_limit)
+        self.audd_token.clear()
+        self.audd_token.setPlaceholderText(
+            "A token is set" if secrets.audd_token() else "Your audD token"
+        )
+        self.local_prints.setChecked(s.local_fingerprints_enabled)
+        self.remember.setChecked(s.remember_confirmed)
+        self.library_count.setText(
+            f"{self.core.db.fingerprint_count()} remembered tracks; audD used this month: "
+            f"{self.core.db.requests_this_month('audd')}"
+        )
         self.acoustid_key.setPlaceholderText(
             "A key is set" if secrets.acoustid_key() else "Your AcoustID key"
         )
@@ -310,6 +345,10 @@ class SettingsPage(QWidget):
         folder = QFileDialog.getExistingDirectory(self, "Library folder", self.root.text())
         if folder:
             self.root.setText(folder)
+
+    def forget_library(self) -> None:
+        self.core.db.forget_fingerprints()
+        self.library_count.setText("0 remembered tracks")
 
     def save(self) -> None:
         if self.core.recording:
@@ -343,6 +382,17 @@ class SettingsPage(QWidget):
         s.artwork_enabled = self.artwork.isChecked()
         s.online_lyrics_enabled = self.online_lyrics.isChecked()
         s.acoustid_enabled = self.acoustid.isChecked()
+        s.audd_enabled = self.audd.isChecked()
+        s.audd_monthly_limit = self.audd_limit.value()
+        s.local_fingerprints_enabled = self.local_prints.isChecked()
+        s.remember_confirmed = self.remember.isChecked()
+        token = self.audd_token.text().strip()
+        if token:
+            try:
+                secrets.save_audd_token(token)
+                self.audd_token.clear()
+            except RuntimeError as exc:
+                self.problem.emit(str(exc))
         typed = self.acoustid_key.text().strip()
         if typed:
             try:

@@ -17,6 +17,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ripper.intelligence.providers import Lyrics
 from ripper.net.cache import Cache
@@ -150,7 +151,7 @@ class Lrclib:
         self.cache = cache
         self.base = base.rstrip("/")
         # The docs promise no limit; users report 429s, so keep the gentle 1 s default.
-        host = self.base.split("//", 1)[1].split("/")[0]
+        host = urlsplit(self.base).hostname or ""
         client._limits.setdefault(host, Limits(min_interval=1.0, timeout=15.0, retries=2))
 
     def get(

@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from urllib.parse import urlsplit
 
+from ripper.intelligence.models import Candidate
 from ripper.net.http import HttpClient, Limits, NetworkError, Refused
 
 BASE = "https://api.acoustid.org/v2"
@@ -24,16 +25,6 @@ META = "recordings releasegroups"
 
 class AcoustIdError(NetworkError):
     pass
-
-
-@dataclass(frozen=True)
-class Candidate:
-    score: float
-    recording_mbid: str
-    title: str
-    artist: str
-    album_titles: tuple[str, ...] = ()
-    releasegroup_mbids: tuple[str, ...] = ()
 
 
 class AcoustId:
@@ -45,7 +36,7 @@ class AcoustId:
         self.client = client
         self._key = key.strip()  # never logged, never part of an error message
         self.base = base.rstrip("/")
-        host = self.base.split("//", 1)[1].split("/")[0]
+        host = urlsplit(self.base).hostname or ""
         client._limits.setdefault(host, Limits(min_interval=0.35, timeout=20.0, retries=2))
 
     def lookup(

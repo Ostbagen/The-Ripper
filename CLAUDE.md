@@ -37,6 +37,8 @@ before touching anything online.
   (licence not yet chosen; see `docs/PLAN.md`).
 - Do not call generic hiss reduction "Dolby". Do not apply RIAA equalisation blindly.
 - API keys stay out of logs and plain-text config.
+- Paid or audio-uploading services (audD) stay opt-in, off by default, capped per month, never auto-retried, and never ticked for the user.
+- Identify cheapest first: local fingerprint library, then AcoustID, then audD.
 - Always send an identifying User-Agent, respect rate limits, HTTPS only.
 
 ## Working style

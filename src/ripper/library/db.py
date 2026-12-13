@@ -53,11 +53,36 @@ MIGRATIONS = [
     ALTER TABLE files ADD COLUMN recording_mbid TEXT NOT NULL DEFAULT '';
     ALTER TABLE files ADD COLUMN cover TEXT NOT NULL DEFAULT '';
     """,
+    """
+    CREATE TABLE fingerprints (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        raw BLOB NOT NULL,
+        duration REAL NOT NULL,
+        title TEXT NOT NULL,
+        artist TEXT NOT NULL DEFAULT '',
+        album TEXT NOT NULL DEFAULT '',
+        recording_mbid TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL,
+        created TEXT NOT NULL,
+        hits INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX fingerprints_duration ON fingerprints(duration);
+    CREATE TABLE usage (
+        provider TEXT NOT NULL,
+        month TEXT NOT NULL,
+        requests INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (provider, month)
+    );
+    """,
 ]
 
 
 def now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def month() -> str:
+    return datetime.now().strftime("%Y-%m")
 
 
 class Database:
@@ -150,6 +175,60 @@ class Database:
     def cached_lyrics(self, path: str) -> sqlite3.Row | None:
         rows = self.execute("SELECT * FROM lyrics WHERE path=? AND status='ok'", (path,))
         return rows[0] if rows else None
+
+    def add_fingerprint(
+        self,
+        raw: bytes,
+        duration: float,
+        title: str,
+        artist: str,
+        album: str,
+        recording_mbid: str,
+        source: str,
+    ) -> int:
+        self.execute(
+            "INSERT INTO fingerprints (raw, duration, title, artist, album, recording_mbid, "
+            "source, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (raw, duration, title, artist, album, recording_mbid, source, now()),
+        )
+        return int(self.execute("SELECT last_insert_rowid() AS id")[0]["id"])
+
+    def fingerprints_near(self, duration: float, tolerance: float) -> list[sqlite3.Row]:
+        low, high = duration * (1 - tolerance), duration * (1 + tolerance)
+        return self.execute(
+            "SELECT * FROM fingerprints WHERE duration BETWEEN ? AND ?", (low, high)
+        )
+
+    def update_fingerprint(self, fid: int, **fields: str) -> None:
+        allowed = {"title", "artist", "album", "recording_mbid"}
+        names = [k for k in fields if k in allowed]
+        if names:
+            sets = ", ".join(f"{k}=?" for k in names)
+            self.execute(
+                f"UPDATE fingerprints SET {sets} WHERE id=?", (*(fields[k] for k in names), fid)
+            )
+
+    def count_fingerprint_hit(self, fid: int) -> None:
+        self.execute("UPDATE fingerprints SET hits = hits + 1 WHERE id=?", (fid,))
+
+    def fingerprint_count(self) -> int:
+        return int(self.execute("SELECT COUNT(*) AS n FROM fingerprints")[0]["n"])
+
+    def forget_fingerprints(self) -> None:
+        self.execute("DELETE FROM fingerprints")
+
+    def requests_this_month(self, provider: str) -> int:
+        rows = self.execute(
+            "SELECT requests FROM usage WHERE provider=? AND month=?", (provider, month())
+        )
+        return int(rows[0]["requests"]) if rows else 0
+
+    def count_request(self, provider: str) -> None:
+        self.execute(
+            "INSERT INTO usage (provider, month, requests) VALUES (?, ?, 1) "
+            "ON CONFLICT(provider, month) DO UPDATE SET requests = requests + 1",
+            (provider, month()),
+        )
 
     def record_choice(self, query_key: str, release_mbid: str, verdict: str) -> None:
         self.execute(

@@ -77,3 +77,19 @@ class ArtworkFile:
     provider: str
     retrieved_at: str
     notes: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One possible identity for a recorded track, from any recognition source."""
+
+    score: float  # 0..1; only meaningful when ``scored``
+    recording_mbid: str
+    title: str
+    artist: str
+    album_titles: tuple[str, ...] = ()
+    releasegroup_mbids: tuple[str, ...] = ()
+    source: str = "acoustid"  # acoustid | audd | library
+    scored: bool = True  # audD gives no confidence value, so its results are unscored
+    note: str = ""
+    local_id: int = 0  # row in the local fingerprint library, for "library" results

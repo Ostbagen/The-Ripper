@@ -124,8 +124,10 @@ class HttpClient:
         cancel: Callable[[], bool] = lambda: False,
         max_bytes: int = MAX_BODY,
         form: dict[str, str] | None = None,
+        upload: tuple[bytes, str] | None = None,
+        retries: int | None = None,
     ) -> Response:
-        """GET, or a form POST when ``form`` is given (for bodies too long for a URL)."""
+        """GET; a form POST when ``form`` is given; or a POST of ``upload`` = (body, type)."""
         if self.offline:
             raise Offline("offline mode is on")
         if params:
@@ -136,11 +138,12 @@ class HttpClient:
         host = parts.hostname or ""
         limits = self.limits_for(host)
         last_error: Exception | None = None
-        for attempt in range(limits.retries + 1):
+        tries = limits.retries if retries is None else retries
+        for attempt in range(tries + 1):
             self._wait_turn(host, limits, cancel)
             delay = 0.0
             try:
-                return self._once(url, accept, limits.timeout, max_bytes, form)
+                return self._once(url, accept, limits.timeout, max_bytes, form, upload)
             except urllib.error.HTTPError as exc:
                 if exc.code == 404:
                     raise NotFound(f"{exc.code} for {parts.path}") from None
@@ -150,7 +153,7 @@ class HttpClient:
                 last_error = Unavailable(f"the server answered {exc.code}")
             except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
                 last_error = Unavailable(f"could not reach {host}: {getattr(exc, 'reason', exc)}")
-            if attempt < limits.retries:
+            if attempt < tries:
                 delay = max(delay, (2**attempt) * 1.0 * (0.75 + random.random() / 2))
                 self._sleep_cancellable(min(delay, 30.0), cancel)
         assert last_error is not None
@@ -164,11 +167,19 @@ class HttpClient:
             self._sleep(min(left, 0.25))
 
     def _once(
-        self, url: str, accept: str, timeout: float, max_bytes: int, form: dict[str, str] | None
+        self,
+        url: str,
+        accept: str,
+        timeout: float,
+        max_bytes: int,
+        form: dict[str, str] | None,
+        upload: tuple[bytes, str] | None = None,
     ) -> Response:
         headers = {"User-Agent": self.user_agent, "Accept": accept}
         body = None
-        if form is not None:
+        if upload is not None:
+            body, headers["Content-Type"] = upload
+        elif form is not None:
             body = urllib.parse.urlencode(form).encode()
             headers["Content-Type"] = "application/x-www-form-urlencoded"
         request = urllib.request.Request(url, data=body, headers=headers)
@@ -199,3 +210,30 @@ class Provider:
     client: HttpClient
     enabled: bool = True
     notes: list[str] = field(default_factory=list)
+
+
+def multipart(
+    fields: dict[str, str],
+    file_field: str,
+    filename: str,
+    data: bytes,
+    content_type: str = "application/octet-stream",
+) -> tuple[bytes, str]:
+    """Encode a multipart/form-data body. Returns (body, Content-Type header)."""
+    import uuid
+
+    boundary = f"ripper{uuid.uuid4().hex}"
+    parts: list[bytes] = []
+    for name, value in fields.items():
+        head = f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
+        parts.append(f"{head}{value}\r\n".encode())
+    parts.append(
+        (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{file_field}"; '
+            f'filename="{filename}"\r\nContent-Type: {content_type}\r\n\r\n'
+        ).encode()
+        + data
+        + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode())
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
