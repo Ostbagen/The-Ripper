@@ -124,9 +124,11 @@ def test_lookup_is_a_form_post_and_never_leaks_the_key(server):
 def test_key_comes_from_the_environment_never_from_settings(monkeypatch):
     monkeypatch.delenv(secrets.ENV, raising=False)
     monkeypatch.setattr(secrets, "_keyring", lambda: None)
+    secrets._session.clear()
     assert secrets.acoustid_key() == "" and not secrets.can_store()
-    with pytest.raises(RuntimeError):
-        secrets.save_acoustid_key("k")
+    assert "kept only until you close" in secrets.save_acoustid_key("k")
+    assert secrets.acoustid_key() == "k", "without a keychain it still works for this run"
+    assert secrets.save_acoustid_key("") == "Removed." and secrets.acoustid_key() == ""
     monkeypatch.setenv(secrets.ENV, " abc ")
     assert secrets.acoustid_key() == "abc"
     from ripper.core.settings import Settings
@@ -177,3 +179,47 @@ def test_envelope_matches_the_file(tmp_path):
     noise_wav(master, 10)
     db, rate = boundaries.envelope(master)
     assert rate == RATE and len(db) == pytest.approx(200, abs=2) and db.max() < 0
+
+
+class FakeKeychain:
+    def __init__(self, broken=False):
+        self.items, self.broken = {}, broken
+
+    def set_password(self, service, account, value):
+        if self.broken:
+            raise OSError("keychain is locked")
+        self.items[(service, account)] = value
+
+    def get_password(self, service, account):
+        if self.broken:
+            raise OSError("keychain is locked")
+        return self.items.get((service, account))
+
+    def delete_password(self, service, account):
+        self.items.pop((service, account), None)
+
+
+def test_keys_are_saved_in_the_keychain_and_survive_a_restart(monkeypatch):
+    monkeypatch.delenv(secrets.ENV, raising=False)
+    monkeypatch.delenv(secrets.AUDD_ENV, raising=False)
+    secrets._session.clear()
+    keychain = FakeKeychain()
+    monkeypatch.setattr(secrets, "_keyring", lambda: keychain)
+    assert secrets.save_acoustid_key(" ak ") == "Saved in your system keychain."
+    assert secrets.save_audd_token("tok").startswith("Saved")
+    secrets._session.clear()  # a fresh start: nothing in memory
+    assert (secrets.acoustid_key(), secrets.audd_token()) == ("ak", "tok")
+    assert secrets.acoustid_key() != secrets.audd_token(), "separate slots"
+    secrets.save_acoustid_key("")
+    assert secrets.acoustid_key() == "" and secrets.audd_token() == "tok"
+
+
+def test_a_broken_keychain_is_reported_not_silent(monkeypatch):
+    monkeypatch.delenv(secrets.ENV, raising=False)
+    secrets._session.clear()
+    monkeypatch.setattr(secrets, "_keyring", lambda: FakeKeychain(broken=True))
+    message = secrets.save_acoustid_key("ak")
+    assert "Could not use the system keychain" in message and "OSError" in message
+    assert "ak" not in message
+    assert secrets.acoustid_key() == "ak"
+    secrets._session.clear()

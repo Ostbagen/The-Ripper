@@ -40,7 +40,7 @@ second, and designed for whole tracks. Needs `fpcalc` from Chromaprint, installe
 (it is not bundled; set `FPCALC` to its path if it is not on the PATH). `fpcalc` is run on a
 temporary clip cut from the master, which is only read. **Only the fingerprint and the track
 length are sent, never audio.** Your key is read from `RIPPER_ACOUSTID_KEY` or the system
-keychain if the optional `keyring` package is installed; it is never written to settings or
+keychain (`keyring`: Windows Credential Manager, macOS Keychain, Linux Secret Service); it is never written to settings or
 logs. Results are suggestions: a typed name is never ticked for you, and a high score can still
 be a different edition of the same recording.
 
@@ -75,3 +75,10 @@ On synthetic test audio, hiss and crackle barely changed the score, but a copy p
 sat at the edge of acceptance, so wrong-speed copies will not match (neither will they in
 AcoustID). Matching is a linear scan limited to tracks of similar length; a very large
 library would need an index. "Forget my fingerprint library" in Settings deletes it.
+
+## Where keys are kept
+Keys and tokens go to the system keychain through the `keyring` package, which is now a
+required dependency. Settings tells you after each save where the key went. If the keychain
+cannot be used, the key is held in memory until you close the app (never written to a file) and
+Settings says so; set the `RIPPER_ACOUSTID_KEY` / `RIPPER_AUDD_TOKEN` environment variable to
+keep it. Not yet tested against the real Windows Credential Manager.

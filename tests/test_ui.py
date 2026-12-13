@@ -101,3 +101,62 @@ def test_monitor_toggle(tmp_path, monkeypatch):
         window.close()
         for client in clients:
             client.close()
+
+
+def test_settings_keys_are_saved_and_failures_are_shown(tmp_path, monkeypatch):
+    monkeypatch.setenv("RIPPER_AUDIO_BACKEND", "fake")
+    monkeypatch.setenv("RIPPER_HOME", str(tmp_path / "config"))
+    monkeypatch.delenv("RIPPER_ACOUSTID_KEY", raising=False)
+    monkeypatch.delenv("RIPPER_AUDD_TOKEN", raising=False)
+    from ripper.core import secrets
+    from ripper.ui.app import build
+
+    class Keychain:
+        broken = False
+        items: dict = {}
+
+        def set_password(self, service, account, value):
+            if self.broken:
+                raise OSError("locked")
+            self.items[account] = value
+
+        def get_password(self, service, account):
+            if self.broken:
+                raise OSError("locked")
+            return self.items.get(account)
+
+        def delete_password(self, service, account):
+            self.items.pop(account, None)
+
+    keychain = Keychain()
+    secrets._session.clear()
+    monkeypatch.setattr(secrets, "_keyring", lambda: keychain)
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    window, clients = build(Settings(library_root=str(tmp_path / "lib"), samplerate=48000))
+    try:
+        page = window.settings
+        messages = []
+        page.problem.connect(messages.append)
+        page.refresh()
+        page.acoustid_key.setText("my-acoustid-key")
+        page.audd_token.setText("my-audd-token")
+        page.save()
+        assert keychain.items == {
+            secrets.ACCOUNT: "my-acoustid-key",
+            secrets.AUDD_ACCOUNT: "my-audd-token",
+        }
+        assert page.acoustid_key.text() == "" and "set" in page.acoustid_key.placeholderText()
+        assert all("Saved in your system keychain" in m for m in messages) and len(messages) == 2
+        assert "my-acoustid-key" not in (tmp_path / "config" / "settings.json").read_text()
+
+        keychain.broken = True
+        messages.clear()
+        page.acoustid_key.setText("another-key")
+        page.save()
+        assert any("Could not use the system keychain" in m for m in messages)
+        assert secrets.acoustid_key() == "another-key"
+    finally:
+        secrets._session.clear()
+        window.close()
+        for client in clients:
+            client.close()

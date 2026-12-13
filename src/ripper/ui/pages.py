@@ -314,6 +314,10 @@ class SettingsPage(QWidget):
         layout.addStretch(1)
 
     def showEvent(self, event) -> None:
+        self.refresh()
+        super().showEvent(event)
+
+    def refresh(self) -> None:
         self.root.setText(self.core.settings.library_root)
         self.template.setText(self.core.settings.naming_template)
         s = self.core.settings
@@ -339,7 +343,6 @@ class SettingsPage(QWidget):
             "A key is set" if secrets.acoustid_key() else "Your AcoustID key"
         )
         self.contact.setText(s.contact)
-        super().showEvent(event)
 
     def choose(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Library folder", self.root.text())
@@ -386,20 +389,19 @@ class SettingsPage(QWidget):
         s.audd_monthly_limit = self.audd_limit.value()
         s.local_fingerprints_enabled = self.local_prints.isChecked()
         s.remember_confirmed = self.remember.isChecked()
-        token = self.audd_token.text().strip()
-        if token:
-            try:
-                secrets.save_audd_token(token)
-                self.audd_token.clear()
-            except RuntimeError as exc:
-                self.problem.emit(str(exc))
-        typed = self.acoustid_key.text().strip()
-        if typed:
-            try:
-                secrets.save_acoustid_key(typed)
-                self.acoustid_key.clear()
-            except RuntimeError as exc:
-                self.problem.emit(str(exc))
+        notes = []
+        for field, save, name in (
+            (self.audd_token, secrets.save_audd_token, "audD token"),
+            (self.acoustid_key, secrets.save_acoustid_key, "AcoustID key"),
+        ):
+            typed = field.text().strip()
+            if typed:
+                notes.append(f"{name}: {save(typed)}")
+                field.clear()
         s.contact = self.contact.text().strip()
         s.save()
         self.saved.emit()
+        for note in notes:  # after "Settings saved.", so a keychain problem is not hidden
+            self.problem.emit(note)
+        if notes:
+            self.refresh()
