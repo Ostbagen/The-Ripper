@@ -109,7 +109,7 @@ QLabel#player-art {{
     font-size: 22px;
 }}
 QPushButton#transport {{
-    background: transparent;
+    background: {SURFACE};
     border: none;
     color: {TEXT};
     font-size: 16px;
@@ -153,7 +153,7 @@ QLabel#lyrics-art {{
 QLabel#lyrics-title {{
     font-size: 18px;
     font-weight: 700;
-    background: transparent;
+    background: {SURFACE};
 }}
 QLabel#lyrics-artist {{
     font-size: 14px;
