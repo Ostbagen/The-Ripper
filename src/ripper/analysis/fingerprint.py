@@ -109,9 +109,17 @@ def _run(fpcalc: str, options: list[str], clip: Path, timeout: float) -> str:
 
 
 def clip_flac(master: Path, start: int, end: int, seconds: float = 20.0) -> bytes:
-    """A short mono FLAC clip from the middle of a track, for services that take audio.
+    return clip_with_position(master, start, end, seconds)[0]
 
-    Taken a quarter of the way in, away from run-in and run-out. The master is only read.
+
+def clip_with_position(
+    master: Path, start: int, end: int, seconds: float = 20.0
+) -> tuple[bytes, float]:
+    """A short mono FLAC clip for services that take audio, and where it starts (seconds
+    into the track).
+
+    The clip is the steadiest, loudest stretch between 10% and 90% of the track, so it
+    avoids quiet intros, gaps and run-out. The master is only read.
     """
     import io
 
@@ -121,9 +129,29 @@ def clip_flac(master: Path, start: int, end: int, seconds: float = 20.0) -> byte
         if length < 8.0:
             raise FingerprintError("this track is too short to send for recognition")
         take = min(seconds, length * 0.6)
-        offset = start + int(max(0.0, min(length * 0.25, length - take)) * rate)
-        source.seek(offset)
-        audio = source.read(int(take * rate), dtype="float32", always_2d=True)
+        source.seek(start)
+        whole = source.read(end - start, dtype="float32", always_2d=True)
+    seconds_count = max(1, int(length))
+    level = np.array(
+        [
+            float(np.sqrt(np.mean(np.square(whole[int(i * rate) : int((i + 1) * rate)]))))
+            if int((i + 1) * rate) <= len(whole)
+            else 0.0
+            for i in range(seconds_count)
+        ]
+    )
+    window = max(1, int(take))
+    first, last = int(length * 0.1), max(int(length * 0.9) - window, int(length * 0.1))
+    floor = 0.25 * float(np.median(level)) if level.size else 0.0
+    best_at, best_score = first, -1.0
+    for at in range(first, last + 1):
+        part = level[at : at + window]
+        if not part.size:
+            continue
+        score = float(part.mean()) * (0.3 if float(part.min()) < floor else 1.0)
+        if score > best_score:
+            best_at, best_score = at, score
+    audio = whole[int(best_at * rate) : int((best_at + take) * rate)]
     mono = audio.mean(axis=1)
     if float(np.abs(mono).max(initial=0.0)) < 0.1 * float(np.abs(audio).max(initial=0.0)):
         mono = audio[:, 0]  # the channels cancel when mixed (opposite phase): keep one
@@ -131,4 +159,4 @@ def clip_flac(master: Path, start: int, end: int, seconds: float = 20.0) -> byte
         raise FingerprintError("this part of the recording is silent")
     out = io.BytesIO()
     sf.write(out, mono, rate, format="FLAC", subtype="PCM_16")
-    return out.getvalue()
+    return out.getvalue(), float(best_at)

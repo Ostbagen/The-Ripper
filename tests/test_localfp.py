@@ -323,3 +323,17 @@ def test_remembering_tracks_makes_the_next_lookup_free(core, make_session, serve
     assert [results[i][0].title for i in (0, 1)] == ["One", "Two"]
     assert results[2] == []
     assert not server.requests, "nothing went online"
+
+
+def test_the_clip_comes_from_the_steadiest_stretch_not_a_quiet_gap(make_session):
+    import io
+
+    import numpy as np
+    import soundfile as sf
+
+    # 0-25 s quiet intro (0.02), 25-80 s loud music (0.4), 80-100 s quiet run-out
+    session = make_session([(25, 0.02), (55, 0.4), (20, 0.02)], rate=RATE)
+    clip, at = fingerprint.clip_with_position(session.master, 0, 100 * RATE)
+    assert 25 <= at <= 60, at
+    audio, _ = sf.read(io.BytesIO(clip))
+    assert float(np.abs(audio).max()) > 0.3, "the clip holds the loud part"

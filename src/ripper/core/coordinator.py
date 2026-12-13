@@ -594,18 +594,33 @@ class Coordinator:
                         )
                     else:
                         try:
-                            clip = fingerprint.clip_flac(master, start, end)
+                            clip, at = fingerprint.clip_with_position(master, start, end)
                             self.db.count_request("audd")  # counted first: a failure may bill
                             heard_by_ear = paid.recognize(clip, job.cancelled)
+                            where = f"{int(at) // 60}:{int(at) % 60:02d}"
                             if heard_by_ear:
                                 used["audd"] += 1
                                 found.append(heard_by_ear)
+                                outcome = f"matched '{heard_by_ear.title}'"
+                            else:
+                                outcome = "did not recognise it"
+                                reasons.append(
+                                    f"audD listened to 20 s from {where} and did not recognise it"
+                                )
+                            self.db.log(
+                                "info",
+                                f"audD {outcome}",
+                                session.label,
+                                f"Track {index + 1}: {len(clip) // 1024} KB FLAC clip from "
+                                f"{where}; {outcome}.",
+                            )
                         except fingerprint.FingerprintError as exc:
                             reasons.append(str(exc))
                         except NetCancelled:
                             raise
                         except (AuddError, NetworkError) as exc:
                             reasons.append(f"audD: {exc}")
+                            self.db.log("warning", "audD request failed", session.label, str(exc))
                 results[index] = found if found or not reasons else "; ".join(reasons)
             summary = (
                 f"library {used['library']}, AcoustID {used['acoustid']}, audD {used['audd']} "
