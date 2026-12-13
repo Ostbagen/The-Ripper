@@ -30,6 +30,21 @@ SOURCES = {"library": "Your library", "acoustid": "AcoustID", "audd": "audD (pai
 SHOWN = 3
 
 
+def _group(notes: list[str]) -> list[str]:
+    """Collapse "Track 1: x", "Track 2: x"... into "Tracks 1, 2: x"."""
+    by_text: dict[str, list[str]] = {}
+    for note in notes:
+        head, sep, text = note.partition(": ")
+        if sep and head.startswith("Track "):
+            by_text.setdefault(text, []).append(head[6:])
+        else:
+            by_text.setdefault(note, [])
+    return [
+        f"Track{'s' if len(nums) > 1 else ''} {', '.join(nums)}: {text}" if nums else text
+        for text, nums in by_text.items()
+    ]
+
+
 class IdentifyDialog(QDialog):
     results = Signal(object, str)
     applied = Signal()
@@ -168,7 +183,7 @@ class IdentifyDialog(QDialog):
         self.grid.blockSignals(False)
         matched = len({i for i, _ in self._rows})
         self.status.setText(f"{matched} of {len(found)} tracks have suggestions.")
-        self.details.setPlainText("\n".join([*summary.splitlines(), *notes]))
+        self.details.setPlainText("\n".join([*summary.splitlines(), *_group(notes)]))
         self.apply_button.setEnabled(bool(self._rows))
         self.release_button.setEnabled(bool(self._rows))
 

@@ -162,7 +162,7 @@ def test_a_failing_service_is_reported_per_track(core, make_session, server, mon
     dialog = IdentifyDialog(core, session)
     dialog.run()
     pump(app, 20, lambda: "tracks have" in (dialog.status.text() + dialog.details.toPlainText()))
-    assert "could not be reached" in (dialog.status.text() + dialog.details.toPlainText())
+    assert "the server answered 503" in (dialog.status.text() + dialog.details.toPlainText())
     assert dialog.grid.rowCount() == 0 and not dialog.apply_button.isEnabled()
     assert session.segments[0].title == ""
 

@@ -22,7 +22,7 @@ from ripper.core.jobs import JobContext, JobRunner
 from ripper.core.settings import Settings, config_dir
 from ripper.engine.client import EngineError, EngineTimeout
 from ripper.intelligence import localprint, lyrics, matching
-from ripper.intelligence.acoustid import AcoustId
+from ripper.intelligence.acoustid import AcoustId, AcoustIdError
 from ripper.intelligence.audd import Audd, AuddError
 from ripper.intelligence.coverart import CoverArtArchive
 from ripper.intelligence.lyrics import Lrclib
@@ -600,6 +600,7 @@ class Coordinator:
             used = {"library": 0, "acoustid": 0, "audd": 0}
             online = True
             audd_ok = True
+            acoustid_ok = True
             for n, (index, start, end) in enumerate(spans):
                 if job.cancelled():
                     raise NetCancelled("cancelled")
@@ -616,7 +617,7 @@ class Coordinator:
                     found = localprint.find(self.db, fp.raw, fp.duration)
                     used["library"] += bool(found)
                 done = bool(found) and found[0].score >= confident_local
-                if fp and service and online and not done:
+                if fp and service and online and acoustid_ok and not done:
                     try:
                         heard = service.lookup(fp.duration, fp.value, job.cancelled)
                         used["acoustid"] += bool(heard)
@@ -625,8 +626,11 @@ class Coordinator:
                     except NetCancelled:
                         raise
                     except NetworkError as exc:
-                        reasons.append(f"AcoustID could not be reached: {exc}")
+                        reasons.append(f"AcoustID: {exc}")
                         online = not isinstance(exc, Offline)
+                        if isinstance(exc, AcoustIdError) and exc.key_rejected:
+                            acoustid_ok = False  # every further lookup would fail too
+                            notes.append("AcoustID was stopped for this run: " + str(exc))
                 if paid and online and audd_ok and not done:
                     left = s.audd_monthly_limit - self.db.requests_this_month("audd")
                     if left <= 0:

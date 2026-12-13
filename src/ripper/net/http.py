@@ -43,6 +43,11 @@ class Refused(NetworkError):
 
     retryable = False
 
+    def __init__(self, message: str, status: int = 0, body: bytes = b"") -> None:
+        super().__init__(message)
+        self.status = status
+        self.body = body  # the server's own explanation, if it sent one (capped)
+
 
 class Unavailable(NetworkError):
     """Timeouts, rate limits, server errors, no connection."""
@@ -148,7 +153,13 @@ class HttpClient:
                 if exc.code == 404:
                     raise NotFound(f"{exc.code} for {parts.path}") from None
                 if exc.code not in RETRYABLE:
-                    raise Refused(f"the server refused the request ({exc.code})") from None
+                    try:
+                        detail = exc.read(16 * 1024)
+                    except OSError:
+                        detail = b""
+                    raise Refused(
+                        f"the server refused the request ({exc.code})", exc.code, detail
+                    ) from None
                 delay = _retry_after(exc.headers.get("Retry-After"))
                 last_error = Unavailable(f"the server answered {exc.code}")
             except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:

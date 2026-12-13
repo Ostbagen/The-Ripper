@@ -24,7 +24,24 @@ META = "recordings releasegroups"
 
 
 class AcoustIdError(NetworkError):
-    pass
+    def __init__(self, message: str, code: int = 0) -> None:
+        super().__init__(message)
+        self.code = code
+
+    @property
+    def key_rejected(self) -> bool:
+        """Error 4: the key is not a valid application key. Every request would fail."""
+        return self.code == 4
+
+
+def explain(body: bytes) -> tuple[int, str]:
+    """(code, message) from AcoustID's JSON error reply, or (0, "") if there is none."""
+    try:
+        data = json.loads(body)
+        error = data["error"]
+        return int(error.get("code") or 0), str(error.get("message", ""))[:160]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return 0, ""
 
 
 class AcoustId:
@@ -55,7 +72,16 @@ class AcoustId:
         try:
             body = self.client.get(f"{self.base}/lookup", cancel=cancel, form=form).body
         except Refused as exc:
-            raise AcoustIdError(f"AcoustID refused the request: {exc}") from None
+            code, message = explain(exc.body)
+            text = f"AcoustID refused the request ({exc.status})"
+            if message:
+                text += f": {message}"
+            if code == 4:
+                text += (
+                    ". It needs the application API key from acoustid.org/new-application "
+                    "(not your user key). Check it in Settings."
+                )
+            raise AcoustIdError(text, code) from None
         return parse(body)
 
 
@@ -65,10 +91,8 @@ def parse(body: bytes) -> list[Candidate]:
     except ValueError as exc:
         raise AcoustIdError("AcoustID sent an unreadable reply") from exc
     if not isinstance(data, dict) or data.get("status") != "ok":
-        message = ""
-        if isinstance(data, dict) and isinstance(data.get("error"), dict):
-            message = str(data["error"].get("message", ""))[:120]
-        raise AcoustIdError(f"AcoustID reported an error. {message}".strip())
+        code, message = explain(body)
+        raise AcoustIdError(f"AcoustID reported an error. {message}".strip(), code)
     found: list[Candidate] = []
     for result in data.get("results") or []:
         score = float(result.get("score") or 0.0)

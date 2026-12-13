@@ -242,3 +242,25 @@ def test_audd_remembers_which_token_it_was_built_with():
 
     audd = Audd(fast_client(), " abc ")
     assert audd.uses("abc") and not audd.uses("other")
+
+
+def test_a_400_shows_the_servers_own_reason_and_flags_a_bad_key(server):
+    reply = {"status": "error", "error": {"code": 4, "message": "invalid API key"}}
+    server.routes["/v2/lookup"] = [(400, {}, json.dumps(reply).encode())]
+    service = AcoustId(fast_client(), "SECRET-KEY", base=server.url + "/v2")
+    with pytest.raises(AcoustIdError) as error:
+        service.lookup(100, "x")
+    text = str(error.value)
+    assert "invalid API key" in text and "400" in text and "SECRET-KEY" not in text
+    assert error.value.key_rejected and "Settings" in text
+    server.routes["/v2/lookup"] = [(400, {}, b"<html>")]
+    with pytest.raises(AcoustIdError) as plain:
+        service.lookup(100, "x")
+    assert "400" in str(plain.value) and not plain.value.key_rejected
+
+
+def test_repeated_notes_are_grouped():
+    from ripper.ui.identifydialog import _group
+
+    notes = [f"Track {n}: AcoustID: boom" for n in (1, 2, 4)] + ["Track 3: other"]
+    assert _group(notes) == ["Tracks 1, 2, 4: AcoustID: boom", "Track 3: other"]
