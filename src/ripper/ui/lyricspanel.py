@@ -89,7 +89,7 @@ class LyricsPanel(QWidget):
             self.core.find_lyrics(
                 Path(self.path),
                 row["title"],
-                row["artist"],
+                row["artist"] or row["album_artist"],
                 row["album"],
                 row["duration"],
                 self.fetched.emit,

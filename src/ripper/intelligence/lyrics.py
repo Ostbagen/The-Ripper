@@ -19,11 +19,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ripper.intelligence.matching import normalise, similarity
 from ripper.intelligence.providers import Lyrics
 from ripper.net.cache import Cache
 from ripper.net.http import HttpClient, Limits, NetworkError, NotFound
 
 LRCLIB = "https://lrclib.net"
+CACHE = "lrclib2"  # a new namespace, so misses cached by the stricter old lookup are ignored
+DURATION_SLACK = 20.0  # seconds: ripped tracks carry run-in and run-out silence
 MAX_LYRICS_BYTES = 512 * 1024
 
 _STAMP = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
@@ -119,6 +122,18 @@ def _read_text(path: Path) -> str | None:
     return None
 
 
+def clean_title(title: str) -> str:
+    """Drop bracketed notes and ' - Remastered' style suffixes that services rarely share."""
+    text = re.sub(r"\(.*?\)|\[.*?\]", " ", title)
+    text = re.sub(
+        r"\s+-\s+(remaster(ed)?|live|mono|stereo|single|radio|version|edit)\b.*$",
+        "",
+        text,
+        flags=re.I,
+    )
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def find_local(audio: Path) -> Found | None:
     """Lyrics stored with the track, in the order described in the module docstring."""
     text = _read_text(audio.with_suffix(".lrc"))
@@ -171,23 +186,79 @@ class Lrclib:
             params["duration"] = str(round(duration))
         key = "|".join(f"{k}={v}" for k, v in sorted(params.items()))
         if self.cache:
-            found, value = self.cache.get("lrclib", key)
+            found, value = self.cache.get(CACHE, key)
             if found:
                 return Lyrics(self.name, value["text"], value["synced"]) if value else None
-        try:
-            body = self.client.get(f"{self.base}/api/get", params, cancel=cancel).body
-        except NotFound:
-            if self.cache:
-                self.cache.put("lrclib", key, None)
-            return None
-        result = self._parse(body)
+        result = self._lookup(params, title, artist, duration, cancel)
         if self.cache:
             self.cache.put(
-                "lrclib",
+                CACHE,
                 key,
                 None if result is None else {"text": result.text, "synced": result.synced},
             )
         return result
+
+    def _lookup(
+        self,
+        params: dict[str, str],
+        title: str,
+        artist: str,
+        duration: float,
+        cancel: Callable[[], bool],
+    ) -> Lyrics | None:
+        # 1. The exact lookup. It is strict: the album must match and the length must be
+        #    within 2 s, which a ripped track (with run-in and run-out) rarely satisfies.
+        try:
+            body = self.client.get(f"{self.base}/api/get", params, cancel=cancel).body
+            found = self._parse(body)
+            if found:
+                return found
+        except NotFound:
+            pass
+        # 2. A search by name, then pick the closest candidate ourselves.
+        cleaned = clean_title(title)
+        for name in dict.fromkeys((title.strip(), cleaned)):
+            if not name:
+                continue
+            query = {"track_name": name, "artist_name": artist.strip()}
+            try:
+                body = self.client.get(f"{self.base}/api/search", query, cancel=cancel).body
+            except NotFound:
+                continue
+            found = self._best(body, title, artist, duration)
+            if found:
+                return found
+        return None
+
+    def _best(self, body: bytes, title: str, artist: str, duration: float) -> Lyrics | None:
+        import json
+
+        try:
+            data = json.loads(body)
+        except ValueError as exc:
+            raise NetworkError("LRCLIB sent an unreadable reply") from exc
+        if not isinstance(data, list):
+            return None
+        scored: list[tuple[float, Lyrics]] = []
+        for item in data:
+            if not isinstance(item, dict) or item.get("instrumental"):
+                continue
+            name = str(item.get("trackName") or item.get("name") or "")
+            by = str(item.get("artistName") or "")
+            if similarity(clean_title(name), clean_title(title)) < 0.85:
+                continue
+            if similarity(by, artist) < 0.6 and normalise(artist) not in normalise(by):
+                continue
+            length = item.get("duration")
+            gap = abs(float(length) - duration) if duration > 0 and length else 0.0
+            if gap > DURATION_SLACK:
+                continue  # probably a live or alternate version
+            lyrics = self._parse(json.dumps(item).encode())
+            if lyrics is None:
+                continue
+            score = similarity(name, title) + similarity(by, artist) - gap / 60
+            scored.append((score + (0.2 if lyrics.synced else 0.0), lyrics))
+        return max(scored, key=lambda s: s[0])[1] if scored else None
 
     def _parse(self, body: bytes) -> Lyrics | None:
         import json

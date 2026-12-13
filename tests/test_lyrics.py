@@ -132,3 +132,67 @@ def test_online_lyrics_are_off_by_default_and_blocked_offline(tmp_path):
     finally:
         core.shutdown()
         engine.close()
+
+
+def hit(title, artist, duration, synced="[00:01.00]la", plain="la", album="LP"):
+    return {
+        "trackName": title,
+        "artistName": artist,
+        "albumName": album,
+        "duration": duration,
+        "instrumental": False,
+        "syncedLyrics": synced,
+        "plainLyrics": plain,
+    }
+
+
+def test_a_ripped_track_is_found_even_when_album_and_length_do_not_match_exactly(server, tmp_path):
+    # The exact lookup refuses (the rip is 9 s longer than the streaming master), so we search.
+    server.routes["/api/get"] = [(404, {}, b'{"name": "TrackNotFound"}')]
+    server.routes["/api/search"] = [
+        (
+            200,
+            {},
+            json.dumps(
+                [
+                    hit("Song (Live)", "Band", 310.0, synced=None, plain="live words"),
+                    hit("Other Song", "Band", 205.0, synced=None, plain="wrong song"),
+                    hit("Song", "Someone Else Entirely", 205.0, synced=None, plain="wrong artist"),
+                    hit("Song", "The Band", 206.0, synced=None, plain="plain version"),
+                    hit("Song", "The Band", 207.0),
+                ]
+            ).encode(),
+        )
+    ]
+    lrclib = Lrclib(fast_client(), Cache(tmp_path / "c"), base=server.url)
+    got = lrclib.get("Song", "The Band", "Deluxe Edition", 214.0)
+    assert got is not None and got.synced and got.text.startswith("[00:01"), "closest, synced"
+    assert [r[0].split("?")[0] for r in server.requests] == ["/api/get", "/api/search"]
+    assert "artist_name=The+Band" in server.requests[1][0]
+
+
+def test_decorated_titles_are_retried_without_the_decoration(server, tmp_path):
+    server.routes["/api/get"] = [(404, {}, b"{}")]
+    plain = (200, {}, json.dumps([hit("Song", "Band", 200.0)]).encode())
+    server.routes["/api/search"] = [(200, {}, b"[]"), plain]
+    lrclib = Lrclib(fast_client(), base=server.url)
+    got = lrclib.get("Song (Remastered 2011)", "Band", "", 202.0)
+    assert got is not None
+    searches = [r[0] for r in server.requests if r[0].startswith("/api/search")]
+    assert (
+        "track_name=Song+%28Remastered" in searches[0] and "track_name=Song&" in searches[1] + "&"
+    )
+    assert lyrics.clean_title("Song - Remastered 2009") == "Song"
+    assert lyrics.clean_title("A [live] Song (x)") == "A Song"
+
+
+def test_nothing_acceptable_means_no_lyrics_not_wrong_lyrics(server):
+    server.routes["/api/get"] = [(404, {}, b"{}")]
+    server.routes["/api/search"] = [
+        (
+            200,
+            {},
+            json.dumps([hit("Song", "Band", 500.0), hit("Different", "Band", 200.0)]).encode(),
+        )
+    ]
+    assert Lrclib(fast_client(), base=server.url).get("Song", "Band", "", 200.0) is None

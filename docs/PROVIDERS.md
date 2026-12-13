@@ -82,3 +82,11 @@ required dependency. Settings tells you after each save where the key went. If t
 cannot be used, the key is held in memory until you close the app (never written to a file) and
 Settings says so; set the `RIPPER_ACOUSTID_KEY` / `RIPPER_AUDD_TOKEN` environment variable to
 keep it. Not yet tested against the real Windows Credential Manager.
+
+## Lyrics lookup strategy
+LRCLIB's exact lookup needs the album to match and the length to be within 2 s, which a ripped
+track rarely satisfies. So after a miss we search by title and artist (also with bracketed or
+"- Remastered" parts removed) and pick the closest result ourselves: title and artist must
+resemble ours, the length within 20 s (to skip live versions), synced lyrics preferred. No
+acceptable result means no lyrics rather than the wrong ones. The `/api/search` details follow
+LRCLIB's published docs and are not verified against the live service.
