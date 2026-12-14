@@ -11,6 +11,17 @@ from ripper.library.db import Database
 from ripper.storage import flactags
 
 EXTENSIONS = {".wav", ".flac", ".aif", ".aiff", ".ogg", ".opus", ".mp3"}
+COVER_NAMES = ("cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png")
+
+
+def sidecar_cover(path: Path | str) -> str:
+    """Path to cover.jpg/png next to the audio file, or empty string."""
+    folder = Path(path).parent
+    for name in COVER_NAMES:
+        candidate = folder / name
+        if candidate.is_file():
+            return str(candidate)
+    return ""
 
 
 def _flac_extras(path: Path) -> dict:
@@ -58,13 +69,6 @@ def _id3_extras(path: Path) -> dict:
     }
 
 
-def _cover(path: Path) -> str:
-    for name in ("cover.jpg", "cover.png"):
-        if (path.parent / name).is_file():
-            return str(path.parent / name)
-    return ""
-
-
 def read_info(path: Path) -> dict:
     with sf.SoundFile(path) as file:
         tags = file.copy_metadata()
@@ -79,7 +83,7 @@ def read_info(path: Path) -> dict:
         )
         return {
             **extras,
-            "cover": _cover(path),
+            "cover": sidecar_cover(path),
             "path": str(path.resolve()),
             "title": tags.get("title") or path.stem,
             "artist": tags.get("artist", ""),
