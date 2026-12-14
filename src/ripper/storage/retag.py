@@ -206,16 +206,46 @@ def _cover_bytes(session: Session) -> bytes | None:
         return None
 
 
-def _exported(session: Session) -> list[tuple[Path, dict]]:
-    """(file, report entry) for every exported file that still exists, newest report first."""
+def moves_map(session: Session) -> dict[Path, Path]:
+    """Old path -> latest path, from the session's rename reports (oldest first)."""
+    mapping: dict[Path, Path] = {}
+    for report in sorted(session.folder.glob("rename-*.json")):
+        try:
+            data = json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if data.get("undone"):
+            continue
+        for item in data.get("moves", []):
+            if item.get("ok"):
+                mapping[Path(item["old"])] = Path(item["new"])
+    return mapping
+
+
+def current_path(session: Session, path: Path, mapping: dict[Path, Path] | None = None) -> Path:
+    """Follow rename reports from a path in an old export report to where the file is now."""
+    mapping = moves_map(session) if mapping is None else mapping
+    seen: set[Path] = set()
+    while path in mapping and path not in seen:
+        seen.add(path)
+        path = mapping[path]
+    return path
+
+
+def exported_files(session: Session) -> list[tuple[Path, dict]]:
+    """(file, report entry) for every exported file that still exists, newest report first.
+
+    Paths are where the files are now, following any renames done since the export.
+    """
     found: dict[Path, dict] = {}
+    mapping = moves_map(session)
     for report_path in sorted(session.folder.glob("export-*.json"), reverse=True):
         try:
             report = json.loads(report_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         for entry in report.get("tracks", []):
-            path = Path(entry.get("file", ""))
+            path = current_path(session, Path(entry.get("file", "")), mapping)
             if path.is_file() and path not in found:
                 found[path] = entry
     return list(found.items())
@@ -228,7 +258,7 @@ def plan(session: Session) -> list[FileChange]:
     by_start = {session.segments[i].start: i for i in described}
     cover = _cover_bytes(session)
     changes: list[FileChange] = []
-    for path, entry in _exported(session):
+    for path, entry in exported_files(session):
         fmt = KINDS.get(path.suffix.lower(), "")
         if not fmt:
             continue

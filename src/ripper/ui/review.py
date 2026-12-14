@@ -27,6 +27,7 @@ from ripper.storage.session import SOURCE_FORMATS, Session
 from ripper.ui.identifydialog import IdentifyDialog
 from ripper.ui.matchdialog import MatchDialog
 from ripper.ui.playback import PlayerBar
+from ripper.ui.renamedialog import RenameDialog
 from ripper.ui.retagdialog import RetagDialog
 from ripper.ui.widgets import WaveformView, button, clock, label, table
 
@@ -138,6 +139,14 @@ class ReviewPage(QWidget):
                 "Update exported tags…",
                 self.retag,
                 tip="Write corrected titles, album details and cover into files exported earlier.",
+            )
+        )
+
+        tools.addWidget(
+            button(
+                "Rename exported files…",
+                self.rename_exports,
+                tip="Rename files exported earlier to match the corrected details.",
             )
         )
 
@@ -427,6 +436,11 @@ class ReviewPage(QWidget):
         if not self.session:
             return
         RetagDialog(self.core, self.session, self).exec()
+
+    def rename_exports(self) -> None:
+        if not self.session:
+            return
+        RenameDialog(self.core, self.session, self).exec()
 
     def _release_search_from(self, album: str, artist: str) -> None:
         if not self.session:

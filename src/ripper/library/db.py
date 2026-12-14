@@ -290,6 +290,13 @@ class Database:
         for path in paths:
             self.execute("DELETE FROM files WHERE path = ?", (path,))
 
+    def move_file(self, old: str, new: str) -> None:
+        """A file was renamed: keep its row (and its cached lyrics) under the new path."""
+        self.execute("DELETE FROM files WHERE path = ?", (new,))
+        self.execute("UPDATE files SET path = ? WHERE path = ?", (new, old))
+        self.execute("DELETE FROM lyrics WHERE path = ?", (new,))
+        self.execute("UPDATE lyrics SET path = ? WHERE path = ?", (new, old))
+
     def files_under(self, folder: str) -> list[str]:
         prefix = folder.rstrip("/\\") + os.sep
         return [

@@ -34,7 +34,7 @@ from ripper.library.db import Database
 from ripper.net.cache import Cache
 from ripper.net.http import Cancelled as NetCancelled
 from ripper.net.http import HttpClient, NetworkError, NotFound, Offline
-from ripper.storage import export, retag
+from ripper.storage import export, rename, retag
 from ripper.storage.session import (
     Session,
     list_sessions,
@@ -888,6 +888,39 @@ class Coordinator:
             return f"Updated tags in {len(done)} file(s); audio verified unchanged"
 
         return self.jobs.submit("Re-tag", snapshot.label, work, lane="export")
+
+    def rename_plan(self, session: Session) -> list[rename.Move]:
+        """New names for earlier exports under the current naming template (writes nothing)."""
+        return rename.plan(session, self.settings.exports_dir, self.settings.naming_template)
+
+    def _library_move(self, old: Path, new: Path) -> None:
+        self.db.move_file(str(old), str(new))
+
+    def rename_session(
+        self,
+        session: Session,
+        chosen: list[rename.Move],
+        on_done: Callable[[dict], None] | None = None,
+    ) -> str:
+        """Rename the chosen exported files in a background job (all or nothing)."""
+        if self.recording and self.recording.id == session.id:
+            raise RuntimeError("stop the recording before renaming its exports")
+        snapshot = Session.load(session.folder)
+        root = self.settings.exports_dir
+
+        def work(job: JobContext) -> str:
+            report = rename.apply(snapshot, root, chosen, self._library_move, job.progress)
+            if on_done:
+                on_done(report)
+            if report["error"]:
+                raise RuntimeError(report["error"])
+            return f"Renamed {len(report['moves'])} file(s)"
+
+        return self.jobs.submit("Rename", snapshot.label, work, lane="export")
+
+    def undo_rename(self, session: Session, report_path: Path) -> dict:
+        snapshot = Session.load(session.folder)
+        return rename.undo(snapshot, report_path, self.settings.exports_dir, self._library_move)
 
     def export_session(self, session: Session) -> str:
         if self.recording and self.recording.id == session.id:
