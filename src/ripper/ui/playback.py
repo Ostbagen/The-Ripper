@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
 from ripper.core.coordinator import Coordinator, device_key
 from ripper.core.playqueue import PlayQueue, QueueItem
 from ripper.engine.client import EngineError
+from ripper.storage.cover import resolve_cover
 from ripper.ui.widgets import button, clock, label
 
 
@@ -41,6 +43,7 @@ class PlayerBar(QFrame):
         self.art.setObjectName("player-art")
         self.art.setFixedSize(56, 56)
         self.art.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.art.setScaledContents(False)
 
         self.title = label("Nothing playing", "player-title")
         self.artist = label("", "player-artist")
@@ -174,8 +177,29 @@ class PlayerBar(QFrame):
             return
         self.title.setText(item.title)
         self.artist.setText(item.artist)
+        self._set_art(item.path)
         self.now_playing.emit(item.title, item.artist)
         self._show(status)
+
+    def _set_art(self, path: str) -> None:
+        row = self.core.db.file(path)
+        db_cover = row["cover"] if row and "cover" in row.keys() else ""
+        cover = resolve_cover(path, db_cover or "")
+        if cover:
+            pix = QPixmap(cover)
+            if not pix.isNull():
+                self.art.setPixmap(
+                    pix.scaled(
+                        56,
+                        56,
+                        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                )
+                self.art.setText("")
+                return
+        self.art.setPixmap(QPixmap())
+        self.art.setText("♪")
 
     def toggle(self) -> None:
         if self.state == "playing":
@@ -204,6 +228,8 @@ class PlayerBar(QFrame):
         self.elapsed.setText("0:00")
         self.title.setText("Nothing playing")
         self.artist.setText("")
+        self.art.setPixmap(QPixmap())
+        self.art.setText("♪")
         self.now_playing.emit("", "")
         self.position.emit("", 0)
 
