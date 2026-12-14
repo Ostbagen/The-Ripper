@@ -6,6 +6,8 @@ unticked: ticking one is how you agree to replace it.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QDialog,
@@ -22,6 +24,7 @@ from ripper.core import metadata
 from ripper.core.coordinator import Coordinator, ProviderDisabled
 from ripper.intelligence.matching import Match
 from ripper.intelligence.models import ArtworkFile, ArtworkImage
+from ripper.storage import cover as cover_mod
 from ripper.storage.session import Session
 from ripper.ui.sections import Section, section_splitter
 from ripper.ui.widgets import button, label, table
@@ -119,8 +122,6 @@ class MatchDialog(QDialog):
         }
         splitter = section_splitter(list(self.sections.values()))
 
-        # The status line and the buttons stay outside the sections, so they are always
-        # visible and Close is always reachable, whatever is folded or however small the window.
         self.status = label("", "muted")
         self.status.setWordWrap(True)
         self.apply_button = button("Apply ticked changes", self.apply, "primary")
@@ -149,7 +150,6 @@ class MatchDialog(QDialog):
         self._show_current_cover()
 
     def _fit_to_screen(self, width: int, height: int) -> None:
-        """Open at a sensible size that never exceeds the screen (so Close stays visible)."""
         screen = self.screen().availableGeometry() if self.screen() else None
         if screen:
             width, height = (
@@ -157,8 +157,6 @@ class MatchDialog(QDialog):
                 min(height, int(screen.height() * 0.85)),
             )
         self.resize(width, height)
-
-    # -- search -----------------------------------------------------------
 
     def search(self) -> None:
         album, artist = self.album.text().strip(), self.artist.text().strip()
@@ -260,8 +258,6 @@ class MatchDialog(QDialog):
             if (item := self.diff.item(row, 0)) and item.checkState() == Qt.CheckState.Checked
         }
 
-    # -- decisions --------------------------------------------------------
-
     def apply(self) -> None:
         match = self.current
         if not match:
@@ -284,8 +280,6 @@ class MatchDialog(QDialog):
         if match:
             self.core.remember_choice(self._key, match.release.mbid, False)
             self.status.setText("Noted. This release will rank lower for this search.")
-
-    # -- artwork ----------------------------------------------------------
 
     def search_art(self) -> None:
         match = self.current
@@ -349,6 +343,28 @@ class MatchDialog(QDialog):
         except OSError as exc:
             self.art_status.setText(f"Could not save: {exc}")
             return
+
+        # Also push the cover into the library: sidecar cover.jpg + embed FLAC/MP3.
+        image_path = Path(file.path)
+        written, embedded, warnings = cover_mod.apply_to_library(
+            self.core.db,
+            image_path,
+            album=self.session.album,
+            album_artist=self.session.album_artist,
+            session_id=self.session.id,
+        )
+        parts = [
+            f"Cover chosen: {file.width} x {file.height} from {file.provider}.",
+            "It will be embedded on export and saved as cover.jpg beside tracks.",
+        ]
+        if written or embedded:
+            parts.append(
+                f"Updated library: {written} folder(s) got cover.jpg, "
+                f"{embedded} file(s) embedded."
+            )
+        if warnings:
+            parts.append(warnings[0])
+        self.art_status.setText(" ".join(parts))
         self._show_current_cover()
         self.applied.emit()
 
@@ -357,8 +373,8 @@ class MatchDialog(QDialog):
         if art.get("path"):
             self.art_status.setText(
                 f"Cover chosen: {art.get('width')} x {art.get('height')} "
-                f"from {art.get('provider')}. It is embedded in FLAC exports "
-                "and saved beside the tracks."
+                f"from {art.get('provider')}. It is embedded in FLAC/MP3 and "
+                "saved as cover.jpg beside the tracks."
             )
 
     def closeEvent(self, event) -> None:
