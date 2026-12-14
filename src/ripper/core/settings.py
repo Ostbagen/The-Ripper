@@ -57,6 +57,8 @@ class Settings:
     # UNOFFICIAL: ShazamIO imitates the Shazam app and almost certainly breaks Apple's terms.
     shazam_enabled: bool = False
     shazam_monthly_limit: int = 50  # most Shazam requests this app will make in a month
+    # Seconds to wait between Shazam requests (helps avoid rate limits).
+    shazam_request_delay: float = 3.0
     local_fingerprints_enabled: bool = True  # private library of tracks you confirmed
     remember_confirmed: bool = True  # store a track's fingerprint when you apply its name
 
