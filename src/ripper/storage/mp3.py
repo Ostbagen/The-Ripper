@@ -8,8 +8,10 @@ header and refuses the file if the bitrate is not the one asked for, so a differ
 libsndfile cannot silently give the wrong rate. MP3 is lossy: the sample-for-sample check
 used for FLAC/WAV/AIFF cannot apply, see ``verify``.
 
-Only the MPEG-1 sample rates (32, 44.1, 48 kHz) are offered. Captures at 88.2/96 kHz would
-need resampling first, which is not implemented, so those are refused with a clear message.
+Only the MPEG-1 sample rates (32, 44.1, 48 kHz) are used. Captures at other rates (88.2,
+96, 176.4, 192 kHz ...) are resampled on the way out with libsoxr (``soxr``, "VHQ" quality,
+LGPL-2.1-or-later), to 44.1 kHz for multiples of 11.025 kHz and to 48 kHz otherwise. The master
+is never changed; only the exported MP3 is at the new rate.
 """
 
 from __future__ import annotations
@@ -75,12 +77,16 @@ def quality(quality_id: str) -> Quality:
         raise ValueError(f"unknown MP3 quality: {quality_id}") from None
 
 
+def target_rate(samplerate: int) -> int:
+    """The MP3 sample rate to encode at: the capture's own if MP3 supports it."""
+    if samplerate in RATES:
+        return samplerate
+    return 44100 if samplerate % 11025 == 0 else 48000
+
+
 def check(samplerate: int, channels: int) -> None:
-    if samplerate not in RATES:
-        raise ValueError(
-            f"MP3 export supports 32, 44.1 and 48 kHz; this capture is {samplerate} Hz. "
-            "Choose FLAC, WAV or AIFF (resampling for MP3 is not implemented)."
-        )
+    if samplerate < 8000:
+        raise ValueError(f"a {samplerate} Hz capture is too low for MP3; choose FLAC, WAV or AIFF")
     if channels > 2:
         raise ValueError("MP3 holds at most two channels; choose FLAC, WAV or AIFF")
 

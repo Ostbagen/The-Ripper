@@ -60,12 +60,36 @@ def test_master_is_untouched_and_nothing_is_overwritten(make_session, tmp_path):
     assert again[0].path != tracks[0].path, "a second export gets a new name"
 
 
-def test_unsupported_rates_and_unknown_qualities_are_refused_plainly(make_session, tmp_path):
-    session = make_session([(1, 0.4)], rate=96000)
-    with pytest.raises(ValueError, match="32, 44.1 and 48 kHz"):
-        export.plan(session, tmp_path, "{title}", "mp3")
+def test_unknown_qualities_and_too_many_channels_are_refused_plainly():
     with pytest.raises(ValueError, match="unknown MP3 quality"):
         mp3.quality("cbr999")
+    with pytest.raises(ValueError, match="at most two channels"):
+        mp3.check(44100, 6)
+
+
+def test_target_rates():
+    assert [mp3.target_rate(r) for r in (32000, 44100, 48000)] == [32000, 44100, 48000]
+    assert [mp3.target_rate(r) for r in (88200, 176400, 22050)] == [44100] * 3
+    assert [mp3.target_rate(r) for r in (96000, 192000, 24000)] == [48000] * 3
+
+
+@pytest.mark.parametrize(("rate", "out_rate"), [(96000, 48000), (88200, 44100)])
+def test_high_rate_captures_are_resampled_with_the_pitch_and_length_kept(
+    make_session, tmp_path, rate, out_rate
+):
+    import numpy as np
+
+    session = make_session([(2, 0.4)], rate=rate)
+    master_before = session.master.read_bytes()
+    tracks, report = exported(session, tmp_path, "cbr192")
+    with sf.SoundFile(tracks[0].path) as decoded:
+        assert decoded.samplerate == out_rate
+        audio = decoded.read(dtype="float32")[:, 0]
+    assert abs(len(audio) - 2 * out_rate) < 4608
+    spectrum = np.abs(np.fft.rfft(audio[out_rate // 2 : out_rate // 2 + out_rate]))
+    assert abs(int(np.argmax(spectrum)) - 440) <= 1, "still 440 Hz, not shifted"
+    assert f"resampled from {rate} to {out_rate} Hz" in report["processing"]
+    assert session.master.read_bytes() == master_before
 
 
 def test_a_wrong_bitrate_is_caught_by_verification(make_session, tmp_path):

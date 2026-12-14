@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 import soundfile as sf
+import soxr
 
 from ripper.intelligence import coverart
 from ripper.storage import flactags, mp3, naming
@@ -107,10 +108,22 @@ def run(
             with sf.SoundFile(session.master) as master:
                 master.seek(track.start)
                 if lossy:
+                    out_rate = mp3.target_rate(session.samplerate)
+                    resampler = (
+                        None
+                        if out_rate == session.samplerate
+                        else soxr.ResampleStream(
+                            session.samplerate,
+                            out_rate,
+                            session.channels,
+                            dtype="float32",
+                            quality="VHQ",
+                        )
+                    )
                     out = sf.SoundFile(
                         temp,
                         "w",
-                        session.samplerate,
+                        out_rate,
                         session.channels,
                         "MPEG_LAYER_III",
                         format="MP3",
@@ -138,12 +151,15 @@ def run(
                         )
                         if not len(block):
                             raise OSError("the master is shorter than the track boundaries")
-                        out.write(block)
+                        remaining -= len(block)
                         if lossy:
                             energy += float((block.astype("float64") ** 2).sum())
+                            if resampler:
+                                block = resampler.resample_chunk(block, last=remaining == 0)
+                            out.write(block)
                         else:
+                            out.write(block)
                             expected.update(block.tobytes())
-                        remaining -= len(block)
                         done += len(block)
                         progress(done / total, f"Writing {track.path.name}")
             if fmt == "flac":
@@ -152,7 +168,7 @@ def run(
                 mp3.write_tags(temp, _id3_tags(session, track, len(tracks)), _cover_pair(cover))
                 length = track.end - track.start
                 rms = (energy / max(1, length * session.channels)) ** 0.5
-                mp3.verify(temp, lossy, length, rms)
+                mp3.verify(temp, lossy, round(length * out_rate / session.samplerate), rms)
             elif _sample_digest(temp) != expected.hexdigest():
                 raise OSError(f"verification failed for {track.path.name}")
             _publish(temp, track.path)
@@ -179,8 +195,13 @@ def run(
         "warnings": warnings,
         "format": fmt,
         "processing": (
-            f"MP3 encoding, lossy: {lossy.label}. Checked by decoding (bitrate, length, loudness), "
-            "not sample for sample."
+            f"MP3 encoding, lossy: {lossy.label}"
+            + (
+                f", resampled from {session.samplerate} to {mp3.target_rate(session.samplerate)} Hz"
+                if mp3.target_rate(session.samplerate) != session.samplerate
+                else ""
+            )
+            + ". Checked by decoding (bitrate, length, loudness), not sample for sample."
             if lossy
             else "none (sample-exact copy of the master)"
         ),

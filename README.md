@@ -83,7 +83,7 @@ LP side or longer, and unplugging a real device.
 - The master holds what the operating system delivers. Shared-mode drivers may
   resample or mix; exclusive and bit-perfect modes are not supported.
 - Exported tags do not include album artist, and no cover art is embedded.
-- Lossy export is MP3 only (no AAC, Opus, Ogg Vorbis or ALAC). MP3 needs a 32, 44.1 or 48 kHz capture; 88.2/96 kHz captures are refused because resampling is not implemented. MP3 files are checked by decoding (bitrate, length, loudness), not sample for sample, and were only tested here on Linux and on synthetic audio, never listened to.
+- Lossy export is MP3 only (no AAC, Opus, Ogg Vorbis or ALAC). MP3 export of an 88.2/96/176.4/192 kHz capture is resampled to 44.1/48 kHz with libsoxr (VHQ); the master is untouched. MP3 files are checked by decoding (bitrate, length, loudness), not sample for sample, and were only tested here on Linux and on synthetic audio, never listened to.
 - No gapless playback, playlists, ratings, history or media keys. The queue is not saved.
 - Library entries cannot be edited, and deleted files are not removed from the index.
 - Enabling an input and rescanning devices briefly freeze the window.
