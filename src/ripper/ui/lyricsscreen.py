@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from ripper.core.coordinator import Coordinator, ProviderDisabled
 from ripper.intelligence import lyrics
+from ripper.storage.cover import resolve_cover
 from ripper.ui.playback import PlayerBar
 from ripper.ui.widgets import button, label
 
@@ -92,7 +93,6 @@ class LyricsScreen(QWidget):
         self.lines.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.lines.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        # Empty state with search button centred
         self.empty = QWidget()
         empty_layout = QVBoxLayout(self.empty)
         empty_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -117,13 +117,11 @@ class LyricsScreen(QWidget):
         right.setObjectName("lyrics-right")
         right.setLayout(self.right_stack)
 
-        # ── Top bar with close ────────────────────────────────
         self.close_btn = button("✕  Close", self._close, tip="Close lyrics (Esc)")
         top = QHBoxLayout()
         top.addStretch(1)
         top.addWidget(self.close_btn)
 
-        # ── Assemble ──────────────────────────────────────────
         body = QHBoxLayout()
         body.setSpacing(0)
         body.setContentsMargins(0, 0, 0, 0)
@@ -142,10 +140,7 @@ class LyricsScreen(QWidget):
 
         self._show_empty(True)
 
-    # ── Public API ────────────────────────────────────────────
-
     def open_for_current(self) -> None:
-        """Show lyrics for whatever is playing (or last known path)."""
         item = self.player.queue.current
         if item:
             self.show_track(item.path, item.title, item.artist)
@@ -166,25 +161,24 @@ class LyricsScreen(QWidget):
         self._rows = []
 
         row = self.core.db.file(path) if path else None
+        db_cover = ""
         if row:
             self.title.setText(row["title"] or title or Path(path).stem)
             self.artist.setText(row["artist"] or artist)
             self.album.setText(
                 (row["album"] or "") + (f"  ·  {row['year']}" if row["year"] else "")
             )
-            cover = row["cover"] if "cover" in row.keys() else ""  # noqa: SIM118 (sqlite3.Row)
-            self._load_art(cover or "")
+            db_cover = row["cover"] if "cover" in row.keys() else ""
         else:
             self.title.setText(title or (Path(path).stem if path else ""))
             self.artist.setText(artist)
             self.album.setText("")
-            self.art.setText("♪")
-            self.art.setPixmap(QPixmap())
+
+        # Prefer cover.jpg / cover.png next to the track (how exports store art).
+        self._load_art(resolve_cover(path, db_cover) if path else "")
 
         found = self.core.local_lyrics(Path(path)) if path else None
         self._show(found)
-
-    # ── Internals ─────────────────────────────────────────────
 
     def _load_art(self, cover_path: str) -> None:
         if cover_path and Path(cover_path).is_file():
