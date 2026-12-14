@@ -866,7 +866,7 @@ class Coordinator:
         destination = self.settings.exports_dir
         template = self.settings.naming_template
         fmt = self.settings.export_format
-        quality = self.settings.mp3_quality
+        quality = self.settings.quality_for(fmt)
 
         def work(job: JobContext) -> str:
             if not snapshot.master_sha256:

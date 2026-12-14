@@ -11,7 +11,7 @@ from ripper.storage.session import Session
 
 def exported(session, tmp_path, quality, name="out"):
     tracks = export.plan(session, tmp_path / name, naming.DEFAULT_TEMPLATE, "mp3")
-    return tracks, export.run(session, tracks, "mp3", mp3_quality=quality)
+    return tracks, export.run(session, tracks, "mp3", quality=quality)
 
 
 @pytest.mark.parametrize("quality_id", [q for q in mp3.QUALITIES if q.startswith("cbr")])
@@ -20,7 +20,7 @@ def test_every_constant_bitrate_is_what_was_asked(make_session, tmp_path, qualit
     tracks, report = exported(session, tmp_path, quality_id)
     wanted = mp3.QUALITIES[quality_id].kbps
     assert mp3.first_frame_bitrate(tracks[0].path) == wanted
-    assert report["mp3_quality"] == quality_id and "lossy" in report["processing"]
+    assert report["quality"] == quality_id and "lossy" in report["processing"]
 
 
 def test_variable_qualities_encode_and_get_smaller_as_quality_drops(make_session, tmp_path):
@@ -150,12 +150,19 @@ def test_review_page_offers_every_quality_only_for_mp3(core):
     page = ReviewPage(core, Player())
     page.show()
     app.processEvents()
-    assert page.mp3_quality.count() == len(mp3.QUALITIES) == 24
-    assert page.mp3_quality.isHidden() and core.settings.mp3_quality == "cbr320"
+    assert page.quality.isHidden() and core.settings.mp3_quality == "cbr320"
     page.format.setCurrentIndex(page.format.findData("mp3"))
-    page.mp3_quality.setCurrentIndex(page.mp3_quality.findData("vbr2"))
+    page._export_settings()
+    assert page.quality.count() == len(mp3.QUALITIES) == 24
+    page.quality.setCurrentIndex(page.quality.findData("vbr2"))
     page._export_settings()
     app.processEvents()
-    assert page.mp3_quality.isVisible()
+    assert page.quality.isVisible()
     assert (core.settings.export_format, core.settings.mp3_quality) == ("mp3", "vbr2")
+    page.format.setCurrentIndex(page.format.findData("opus"))
+    page._export_settings()
+    assert page.quality.count() == 11 and page.quality.currentData() == "opus128"
+    page.format.setCurrentIndex(page.format.findData("flac"))
+    page._export_settings()
+    assert page.quality.isHidden() and core.settings.mp3_quality == "vbr2", "each format remembers"
     page.close()

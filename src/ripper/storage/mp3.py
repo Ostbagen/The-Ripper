@@ -106,7 +106,9 @@ def first_frame_bitrate(path: Path) -> int:
     return 0
 
 
-def verify(path: Path, wanted: Quality, frames: int, source_rms: float) -> None:
+def verify(
+    path: Path, wanted: Quality, frames: int, source_rms: float, tolerance: int = 4608
+) -> None:
     """Check an encoded file: right bitrate (constant), decodes, right length, right level.
 
     This is weaker than the sample-for-sample comparison used for lossless exports, and the
@@ -123,7 +125,7 @@ def verify(path: Path, wanted: Quality, frames: int, source_rms: float) -> None:
             decoded += len(block)
             energy += float(np.square(block, dtype=np.float64).sum())
         channels = file.channels
-    if abs(decoded - frames) > 4608:  # encoder delay and padding: a few MP3 frames
+    if abs(decoded - frames) > tolerance:  # encoder delay and padding: a few codec frames
         raise OSError(f"{path.name}: decoded length {decoded} differs from the {frames} written")
     if source_rms > 1e-4:
         rms = (energy / max(1, decoded * channels)) ** 0.5
@@ -147,8 +149,14 @@ class Tags:
     recording_mbid: str = ""
 
 
-def write_tags(path: Path, tags: Tags, cover: tuple[bytes, str] | None) -> None:
-    """ID3v2.3 (the most widely understood version) with the cover as the front picture."""
+def write_tags(
+    path: Path, tags: Tags, cover: tuple[bytes, str] | None, container: str = "mp3"
+) -> None:
+    """ID3v2.3 (the most widely understood version) with the cover as the front picture.
+
+    ``container`` is "mp3" (tag at the start of the file) or "wav"/"aiff" (an ID3 chunk).
+    Audio data is not touched, so a lossless export can still be checked sample for sample.
+    """
     from mutagen.id3 import (
         APIC,
         COMM,
@@ -196,4 +204,16 @@ def write_tags(path: Path, tags: Tags, cover: tuple[bytes, str] | None) -> None:
     if cover:
         data, mime = cover
         id3.add(APIC(encoding=text, mime=mime, type=3, desc="Front cover", data=data))
-    id3.save(path, v2_version=3)
+    if container == "mp3":
+        id3.save(path, v2_version=3)
+        return
+    from mutagen.aiff import AIFF
+    from mutagen.wave import WAVE
+
+    chunked = WAVE(path) if container == "wav" else AIFF(path)
+    if chunked.tags is None:
+        chunked.add_tags()
+    assert chunked.tags is not None
+    for frame in id3.values():
+        chunked.tags.add(frame)
+    chunked.save(v2_version=3)

@@ -15,10 +15,18 @@ import soundfile as sf
 import soxr
 
 from ripper.intelligence import coverart
-from ripper.storage import flactags, mp3, naming
+from ripper.storage import flactags, mp3, naming, vorbis
 from ripper.storage.session import Session
 
-FORMATS = {"flac": "FLAC", "wav": "WAV", "aiff": "AIFF", "mp3": "MP3"}
+FORMATS = {
+    "flac": "FLAC",
+    "wav": "WAV",
+    "aiff": "AIFF",
+    "mp3": "MP3",
+    "ogg": "OGG",
+    "opus": "OGG",
+}
+LOSSY = {"mp3": "MPEG_LAYER_III", "ogg": "VORBIS", "opus": "OPUS"}
 SUBTYPES = {"int16": "PCM_16", "int24": "PCM_24", "int32": "PCM_32"}
 BLOCK = 65536
 
@@ -38,7 +46,7 @@ def plan(session: Session, destination: Path, template: str, fmt: str) -> list[P
     """Decide file names without writing anything (this is also the dry run)."""
     if fmt not in FORMATS:
         raise ValueError(f"unsupported export format: {fmt}")
-    if fmt == "mp3":
+    if fmt in LOSSY:
         mp3.check(session.samplerate, session.channels)
     elif not sf.check_format(FORMATS[fmt], SUBTYPES[session.sample_format]):
         raise ValueError(
@@ -84,7 +92,7 @@ def run(
     tracks: list[PlannedTrack],
     fmt: str,
     progress: Callable[[float, str], None] = lambda fraction, message: None,
-    mp3_quality: str = mp3.DEFAULT_QUALITY,
+    quality: str = mp3.DEFAULT_QUALITY,
 ) -> dict:
     """Write each track, read it back and compare samples before reporting success.
 
@@ -95,10 +103,8 @@ def run(
     done = 0
     written = []
     warnings: list[str] = []
-    cover = _load_cover(
-        session, warnings, limit=None if fmt == "mp3" else flactags.MAX_BLOCK - 1024
-    )
-    lossy = mp3.quality(mp3_quality) if fmt == "mp3" else None
+    cover = _load_cover(session, warnings, limit=_cover_limit(fmt))
+    lossy = lossy_quality(fmt, quality) if fmt in LOSSY else None
     for track in tracks:
         track.path.parent.mkdir(parents=True, exist_ok=True)
         temp = track.path.with_name(f".{uuid.uuid4().hex}.partial")
@@ -108,7 +114,7 @@ def run(
             with sf.SoundFile(session.master) as master:
                 master.seek(track.start)
                 if lossy:
-                    out_rate = mp3.target_rate(session.samplerate)
+                    out_rate = target_rate(fmt, session.samplerate)
                     resampler = (
                         None
                         if out_rate == session.samplerate
@@ -125,9 +131,10 @@ def run(
                         "w",
                         out_rate,
                         session.channels,
-                        "MPEG_LAYER_III",
-                        format="MP3",
-                        bitrate_mode=lossy.mode,
+                        LOSSY[fmt],
+                        format=FORMATS[fmt],
+                        # libsndfile accepts a bitrate mode for MP3 only
+                        bitrate_mode=lossy.mode if fmt == "mp3" else None,
                         compression_level=lossy.level,
                     )
                 else:
@@ -141,7 +148,7 @@ def run(
                     )
                 with out:
                     if not lossy:
-                        _tag(out, session, track)
+                        _tag(out, session, track)  # basic tags; WAV/AIFF get the full set below
                     remaining = track.end - track.start
                     while remaining:
                         block = master.read(
@@ -164,11 +171,26 @@ def run(
                         progress(done / total, f"Writing {track.path.name}")
             if fmt == "flac":
                 flactags.write(temp, _vorbis_tags(session, track, len(tracks)), cover)
-            if lossy:
+            if fmt in ("wav", "aiff"):
+                mp3.write_tags(
+                    temp, _id3_tags(session, track, len(tracks)), _cover_pair(cover), fmt
+                )
+            if fmt == "mp3":
                 mp3.write_tags(temp, _id3_tags(session, track, len(tracks)), _cover_pair(cover))
+            elif fmt in ("ogg", "opus"):
+                vorbis.write_tags(
+                    temp, fmt, _comments(session, track, len(tracks)), _cover_full(cover)
+                )
+            if lossy:
                 length = track.end - track.start
                 rms = (energy / max(1, length * session.channels)) ** 0.5
-                mp3.verify(temp, lossy, round(length * out_rate / session.samplerate), rms)
+                mp3.verify(
+                    temp,
+                    lossy,
+                    round(length * out_rate / session.samplerate),
+                    rms,
+                    tolerance=4608 if fmt == "mp3" else 1024,
+                )
             elif _sample_digest(temp) != expected.hexdigest():
                 raise OSError(f"verification failed for {track.path.name}")
             _publish(temp, track.path)
@@ -195,17 +217,18 @@ def run(
         "warnings": warnings,
         "format": fmt,
         "processing": (
-            f"MP3 encoding, lossy: {lossy.label}"
+            f"{fmt.upper()} encoding, lossy: {lossy.label}"
             + (
-                f", resampled from {session.samplerate} to {mp3.target_rate(session.samplerate)} Hz"
-                if mp3.target_rate(session.samplerate) != session.samplerate
+                f", resampled from {session.samplerate} to "
+                f"{target_rate(fmt, session.samplerate)} Hz"
+                if target_rate(fmt, session.samplerate) != session.samplerate
                 else ""
             )
             + ". Checked by decoding (bitrate, length, loudness), not sample for sample."
             if lossy
             else "none (sample-exact copy of the master)"
         ),
-        "mp3_quality": lossy.id if lossy else None,
+        "quality": lossy.id if lossy else None,
         "capture_gaps": session.gaps,
         "tracks": written,
     }
@@ -240,6 +263,37 @@ def _vorbis_tags(session: Session, track: PlannedTrack, count: int) -> dict[str,
             }
         )
     return {k: v for k, v in tags.items() if v}
+
+
+def lossy_quality(fmt: str, quality_id: str) -> mp3.Quality:
+    return mp3.quality(quality_id) if fmt == "mp3" else vorbis.quality(fmt, quality_id)
+
+
+def target_rate(fmt: str, samplerate: int) -> int:
+    return mp3.target_rate(samplerate) if fmt == "mp3" else vorbis.target_rate(fmt, samplerate)
+
+
+def _cover_limit(fmt: str) -> int | None:
+    return flactags.MAX_BLOCK - 1024 if fmt == "flac" else None
+
+
+def _cover_full(cover: flactags.Picture | None) -> tuple[bytes, str, int, int] | None:
+    return (cover.data, cover.mime, cover.width, cover.height) if cover else None
+
+
+def _comments(session: Session, track: PlannedTrack, count: int) -> dict[str, str]:
+    """Vorbis comments for Ogg files: the basic fields plus the FLAC-style extras."""
+    return {
+        "TITLE": track.title,
+        "ARTIST": track.artist,
+        "ALBUM": session.album,
+        "DATE": session.year,
+        "GENRE": session.genre,
+        "TRACKNUMBER": str(track.number),
+        "COMMENT": f"Source: {session.source_format}",
+        "ENCODER": "The Ripper",
+        **_vorbis_tags(session, track, count),
+    }
 
 
 def _cover_pair(cover: flactags.Picture | None) -> tuple[bytes, str] | None:

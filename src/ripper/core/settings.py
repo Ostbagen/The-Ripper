@@ -37,6 +37,8 @@ class Settings:
     channels: int = 2
     export_format: str = "flac"
     mp3_quality: str = "cbr320"  # see storage/mp3.py for every choice
+    ogg_quality: str = "q6"  # Ogg Vorbis, see storage/vorbis.py
+    opus_quality: str = "opus128"
     naming_template: str = DEFAULT_TEMPLATE
     silence_threshold_db: float = -45.0
     silence_min_gap: float = 1.5
@@ -57,6 +59,12 @@ class Settings:
     shazam_monthly_limit: int = 50  # most Shazam requests this app will make in a month
     local_fingerprints_enabled: bool = True  # private library of tracks you confirmed
     remember_confirmed: bool = True  # store a track's fingerprint when you apply its name
+
+    def quality_for(self, fmt: str) -> str:
+        """The chosen quality preset for a lossy export format."""
+        return {"mp3": self.mp3_quality, "ogg": self.ogg_quality, "opus": self.opus_quality}.get(
+            fmt, ""
+        )
 
     @property
     def sessions_dir(self) -> Path:

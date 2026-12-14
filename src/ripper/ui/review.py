@@ -21,8 +21,8 @@ from PySide6.QtWidgets import (
 from ripper.analysis import peaks
 from ripper.core.coordinator import Coordinator
 from ripper.core.playqueue import QueueItem
-from ripper.storage import mp3
-from ripper.storage.export import FORMATS
+from ripper.storage import mp3, vorbis
+from ripper.storage.export import FORMATS, LOSSY
 from ripper.storage.session import SOURCE_FORMATS, Session
 from ripper.ui.identifydialog import IdentifyDialog
 from ripper.ui.matchdialog import MatchDialog
@@ -149,12 +149,9 @@ class ReviewPage(QWidget):
         for name in FORMATS:
             self.format.addItem(name.upper(), name)
         self.format.setCurrentIndex(max(0, self.format.findData(settings.export_format)))
-        self.mp3_quality = QComboBox()
-        self.mp3_quality.setAccessibleName("MP3 quality")
-        for q in mp3.QUALITIES.values():
-            self.mp3_quality.addItem(q.label, q.id)
-        self.mp3_quality.activated.connect(lambda *_: self._export_settings())
-        self.mp3_quality.setCurrentIndex(max(0, self.mp3_quality.findData(settings.mp3_quality)))
+        self.quality = QComboBox()
+        self.quality.setAccessibleName("Export quality")
+        self.quality.activated.connect(lambda *_: self._export_settings())
         self.template = QLineEdit(settings.naming_template)
         self.template.setAccessibleName("Naming template")
         self.template.editingFinished.connect(self._export_settings)
@@ -162,7 +159,7 @@ class ReviewPage(QWidget):
         self._show_quality()
         export_row = QHBoxLayout()
         export_row.addWidget(self.format)
-        export_row.addWidget(self.mp3_quality)
+        export_row.addWidget(self.quality)
         export_row.addWidget(self.template, 1)
         export_row.addWidget(button("Preview names", self.preview))
         export_row.addWidget(button("Export tracks", self.export, "primary"))
@@ -189,8 +186,6 @@ class ReviewPage(QWidget):
     def load_export_settings(self) -> None:
         self.template.setText(self.core.settings.naming_template)
         self.format.setCurrentIndex(max(0, self.format.findData(self.core.settings.export_format)))
-        quality = self.mp3_quality.findData(self.core.settings.mp3_quality)
-        self.mp3_quality.setCurrentIndex(max(0, quality))
         self._show_quality()
 
     def reload(self, select: Session | None = None) -> None:
@@ -470,13 +465,33 @@ class ReviewPage(QWidget):
         self.wave.update()
 
     def _show_quality(self) -> None:
-        self.mp3_quality.setVisible(self.format.currentData() == "mp3")
+        """Offer the quality choices of the selected lossy format; hide them for lossless ones."""
+        fmt = self.format.currentData()
+        self.quality.setVisible(fmt in LOSSY)
+        self.quality.clear()
+        if fmt not in LOSSY:
+            return
+        table = {
+            "mp3": mp3.QUALITIES,
+            "ogg": vorbis.VORBIS_QUALITIES,
+            "opus": vorbis.OPUS_QUALITIES,
+        }[fmt]
+        for q in table.values():
+            self.quality.addItem(q.label, q.id)
+        self.quality.setCurrentIndex(
+            max(0, self.quality.findData(self.core.settings.quality_for(fmt)))
+        )
 
     def _export_settings(self) -> None:
-        self.core.settings.export_format = self.format.currentData()
-        self.core.settings.mp3_quality = self.mp3_quality.currentData() or mp3.DEFAULT_QUALITY
-        self._show_quality()
-        self.core.settings.naming_template = self.template.text()
+        settings = self.core.settings
+        previous = settings.export_format
+        settings.export_format = self.format.currentData()
+        if settings.export_format != previous:
+            self._show_quality()  # new format: list its qualities, keep each format's own choice
+        elif self.quality.isVisibleTo(self) and self.quality.currentData():
+            field = {"mp3": "mp3_quality", "ogg": "ogg_quality", "opus": "opus_quality"}
+            setattr(settings, field[settings.export_format], self.quality.currentData())
+        settings.naming_template = self.template.text()
 
     def preview(self) -> None:
         if not self.session:
