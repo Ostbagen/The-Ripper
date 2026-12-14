@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -34,6 +35,7 @@ WARNING = (
     "Use it only if you accept that."
 )
 TIMEOUT = 40.0
+DEFAULT_MIN_INTERVAL = 3.0  # seconds between requests; override via Settings
 
 
 class ShazamError(NetworkError):
@@ -64,22 +66,48 @@ async def _library_recognize(clip: bytes) -> dict[str, Any]:
 class Shazam:
     name = "shazam"
 
-    def __init__(self, recognizer: Recognizer | None = None) -> None:
+    def __init__(
+        self,
+        recognizer: Recognizer | None = None,
+        min_interval: float = DEFAULT_MIN_INTERVAL,
+    ) -> None:
         if recognizer is None and not installed():
             raise ShazamError("ShazamIO is not installed. Run: pip install shazamio")
         self._recognize = recognizer or _library_recognize
+        self.min_interval = max(0.0, float(min_interval))
+        self._last_request = 0.0  # monotonic time of last completed attempt
+
+    def set_min_interval(self, seconds: float) -> None:
+        self.min_interval = max(0.0, float(seconds))
+
+    def _wait_for_slot(self, cancel: Callable[[], bool]) -> None:
+        """Block until the configured gap since the last request has elapsed."""
+        if self.min_interval <= 0:
+            return
+        while True:
+            if cancel():
+                raise Cancelled("cancelled")
+            elapsed = time.monotonic() - self._last_request
+            remaining = self.min_interval - elapsed
+            if remaining <= 0:
+                return
+            time.sleep(min(remaining, 0.25))
 
     def recognize(
         self, clip: bytes, cancel: Callable[[], bool] = lambda: False
     ) -> Candidate | None:
         if cancel():
             raise Cancelled("cancelled")
+        self._wait_for_slot(cancel)
         try:
             answer = asyncio.run(asyncio.wait_for(self._recognize(clip), TIMEOUT))
         except TimeoutError:
+            self._last_request = time.monotonic()
             raise ShazamError("Shazam did not answer in time") from None
         except Exception as exc:  # the library raises many kinds; none may escape the job
+            self._last_request = time.monotonic()
             raise ShazamError(f"Shazam: {type(exc).__name__}: {str(exc)[:120]}") from None
+        self._last_request = time.monotonic()
         return parse(answer)
 
 
