@@ -42,6 +42,20 @@ class PlannedTrack:
     index: int = 0  # position in session.segments
 
 
+def describe(session: Session) -> dict[int, tuple[int, str, str]]:
+    """Segment index -> (track number, title, artist) as exports and re-tagging both name them."""
+    out: dict[int, tuple[int, str, str]] = {}
+    number = 0
+    for index, segment in enumerate(session.segments):
+        if not segment.include or session.segment_end(index) <= segment.start:
+            continue
+        number += 1
+        title = segment.title or f"Track {number:02d}"
+        artist = segment.artist or session.album_artist or "Unknown Artist"
+        out[index] = (number, title, artist)
+    return out
+
+
 def plan(session: Session, destination: Path, template: str, fmt: str) -> list[PlannedTrack]:
     """Decide file names without writing anything (this is also the dry run)."""
     if fmt not in FORMATS:

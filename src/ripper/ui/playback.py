@@ -183,7 +183,7 @@ class PlayerBar(QFrame):
 
     def _set_art(self, path: str) -> None:
         row = self.core.db.file(path)
-        db_cover = row["cover"] if row and "cover" in row.keys() else ""
+        db_cover = row["cover"] if row and "cover" in row.keys() else ""  # noqa: SIM118 (sqlite3.Row)
         cover = resolve_cover(path, db_cover or "")
         if cover:
             pix = QPixmap(cover)

@@ -150,12 +150,17 @@ class Tags:
 
 
 def write_tags(
-    path: Path, tags: Tags, cover: tuple[bytes, str] | None, container: str = "mp3"
+    path: Path,
+    tags: Tags,
+    cover: tuple[bytes, str] | None,
+    container: str = "mp3",
+    merge: bool = False,
 ) -> None:
     """ID3v2.3 (the most widely understood version) with the cover as the front picture.
 
     ``container`` is "mp3" (tag at the start of the file) or "wav"/"aiff" (an ID3 chunk).
     Audio data is not touched, so a lossless export can still be checked sample for sample.
+    With ``merge`` the frames already in an MP3 stay unless one of the new frames replaces them.
     """
     from mutagen.id3 import (
         APIC,
@@ -172,9 +177,13 @@ def write_tags(
         TSSE,
         TXXX,
         UFID,
+        ID3NoHeaderError,
     )
 
-    id3 = ID3()
+    try:
+        id3 = ID3(path) if merge and container == "mp3" else ID3()
+    except ID3NoHeaderError:
+        id3 = ID3()
     text = 1  # UTF-16 with BOM: valid in ID3v2.3 and shows non-Latin text correctly
     if tags.title:
         id3.add(TIT2(encoding=text, text=tags.title))

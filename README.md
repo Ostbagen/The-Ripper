@@ -83,6 +83,7 @@ LP side or longer, and unplugging a real device.
 - The master holds what the operating system delivers. Shared-mode drivers may
   resample or mix; exclusive and bit-perfect modes are not supported.
 - Exported tags do not include album artist, and no cover art is embedded.
+- "Update exported tags…" on the Review page re-writes titles, album details, MusicBrainz ids and cover into files exported earlier (FLAC, WAV, AIFF, MP3, Ogg, Opus). It shows every change first, only adds or replaces values (never removes tags other programs added), leaves files edited elsewhere unticked, and checks that the decoded audio is identical before replacing a file. It does not rename files, and files whose track boundaries moved since the export are skipped (export again).
 - Lossy export is MP3, Ogg Vorbis and Opus (no AAC or ALAC). MP3 export of an 88.2/96/176.4/192 kHz capture is resampled to 44.1/48 kHz with libsoxr (VHQ); the master is untouched. Lossy files are checked by decoding (length, loudness, and the bitrate of constant-bitrate MP3), not sample for sample, and were only tested here on Linux and on synthetic audio, never listened to. Vorbis and Opus quality-to-bitrate mappings were measured on noise only. WAV and AIFF carry the full tag set as an ID3 chunk, which many Windows tools ignore.
 - No gapless playback, playlists, ratings, history or media keys. The queue is not saved.
 - Library entries cannot be edited, and deleted files are not removed from the index.

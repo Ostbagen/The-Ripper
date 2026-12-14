@@ -27,6 +27,7 @@ from ripper.storage.session import SOURCE_FORMATS, Session
 from ripper.ui.identifydialog import IdentifyDialog
 from ripper.ui.matchdialog import MatchDialog
 from ripper.ui.playback import PlayerBar
+from ripper.ui.retagdialog import RetagDialog
 from ripper.ui.widgets import WaveformView, button, clock, label, table
 
 
@@ -129,6 +130,14 @@ class ReviewPage(QWidget):
                 "Identify tracks…",
                 self.identify,
                 tip="Recognise tracks by fingerprint (AcoustID). Off unless enabled in Settings.",
+            )
+        )
+
+        tools.addWidget(
+            button(
+                "Update exported tags…",
+                self.retag,
+                tip="Write corrected titles, album details and cover into files exported earlier.",
             )
         )
 
@@ -413,6 +422,11 @@ class ReviewPage(QWidget):
         dialog.applied.connect(lambda: self.show_session(dialog.session))
         dialog.search_release.connect(self._release_search_from)
         dialog.exec()
+
+    def retag(self) -> None:
+        if not self.session:
+            return
+        RetagDialog(self.core, self.session, self).exec()
 
     def _release_search_from(self, album: str, artist: str) -> None:
         if not self.session:

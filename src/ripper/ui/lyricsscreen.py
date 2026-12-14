@@ -168,7 +168,7 @@ class LyricsScreen(QWidget):
             self.album.setText(
                 (row["album"] or "") + (f"  ·  {row['year']}" if row["year"] else "")
             )
-            db_cover = row["cover"] if "cover" in row.keys() else ""
+            db_cover = row["cover"] if "cover" in row.keys() else ""  # noqa: SIM118 (sqlite3.Row)
         else:
             self.title.setText(title or (Path(path).stem if path else ""))
             self.artist.setText(artist)

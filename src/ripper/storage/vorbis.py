@@ -62,7 +62,11 @@ def target_rate(fmt: str, samplerate: int) -> int:
 
 
 def write_tags(
-    path: Path, fmt: str, comments: dict[str, str], cover: tuple[bytes, str, int, int] | None
+    path: Path,
+    fmt: str,
+    comments: dict[str, str],
+    cover: tuple[bytes, str, int, int] | None,
+    merge: bool = False,
 ) -> None:
     """Vorbis comments (and the front cover) into an Ogg Vorbis or Ogg Opus file."""
     from mutagen.flac import Picture
@@ -70,7 +74,8 @@ def write_tags(
     from mutagen.oggvorbis import OggVorbis
 
     audio = OggVorbis(path) if fmt == "ogg" else OggOpus(path)
-    audio.delete()
+    if not merge:
+        audio.delete()
     for key, value in comments.items():
         if value:
             audio[key] = [value]
