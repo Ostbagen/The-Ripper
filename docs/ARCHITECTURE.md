@@ -55,7 +55,8 @@ phase that first needs them.
 | --- | --- | --- |
 | Python + PySide6 (Qt) | One codebase for three systems; beets is Python; fast to iterate | Python is not a hard real-time language; packaging is more work |
 | PortAudio (`sounddevice`) | Mature, covers the common desktop audio APIs | Limited control of exclusive modes |
-| libsndfile (`soundfile`) | WAV, FLAC, AIFF with sample-exact I/O | Few tag fields |
+| libsndfile (`soundfile`) | WAV, FLAC, AIFF with sample-exact I/O; MP3 encoding (bundled LAME) | Few tag fields |
+| mutagen (GPL-2.0-or-later) | ID3v2.3 tags and cover for MP3, and reading them back | Only used for MP3 so far |
 | SQLite | Local, no server | Single writer |
 
 Alternatives considered: C++ with JUCE (strongest real-time behaviour, slower to

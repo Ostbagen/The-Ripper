@@ -36,6 +36,7 @@ class Settings:
     sample_format: str = "int24"
     channels: int = 2
     export_format: str = "flac"
+    mp3_quality: str = "cbr320"  # see storage/mp3.py for every choice
     naming_template: str = DEFAULT_TEMPLATE
     silence_threshold_db: float = -45.0
     silence_min_gap: float = 1.5

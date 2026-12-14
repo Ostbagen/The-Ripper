@@ -26,7 +26,8 @@ before touching anything online.
 ## Rules that must hold
 - The original capture (`master.wav`) is immutable: never overwrite, never edit in place.
   Exports are written to a temp file, verified sample-for-sample, then published without
-  overwriting.
+  overwriting. MP3 is lossy, so it is verified by decoding (bitrate, length, loudness) instead
+  and the export report says so.
 - Capture and playback must work with no network. A provider failure never loses a recording.
 - Automatic results are suggestions. Fields the user typed (`provenance == "user"`) are never
   overwritten without explicit consent.

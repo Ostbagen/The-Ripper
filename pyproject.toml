@@ -17,6 +17,7 @@ dependencies = [
     "soundfile>=0.12",
     "PySide6>=6.7",
     "keyring>=25",
+    "mutagen>=1.47",
 ]
 
 [project.optional-dependencies]

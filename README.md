@@ -32,7 +32,7 @@ To try the interface without audio hardware, set `RIPPER_AUDIO_BACKEND=fake`
    track if you like. **Stop** saves.
 3. **Track review:** drag boundaries, split or merge, or use **Suggest splits** to find
    quiet gaps. Name the tracks and listen.
-4. **Preview names**, then **Export tracks** (FLAC, WAV or AIFF).
+4. **Preview names**, then **Export tracks** (FLAC, WAV, AIFF or MP3; for MP3 pick a constant bitrate from 320 down to 32 kbps, or VBR V0 to V9).
 5. **Library:** play the exported tracks. **Activity** shows what happened.
 
 Shortcuts: Space play/pause, Ctrl+R record, Ctrl+P pause, Ctrl+. stop, M marker,
@@ -83,7 +83,7 @@ LP side or longer, and unplugging a real device.
 - The master holds what the operating system delivers. Shared-mode drivers may
   resample or mix; exclusive and bit-perfect modes are not supported.
 - Exported tags do not include album artist, and no cover art is embedded.
-- No MP3, AAC, Opus or ALAC export.
+- Lossy export is MP3 only (no AAC, Opus, Ogg Vorbis or ALAC). MP3 needs a 32, 44.1 or 48 kHz capture; 88.2/96 kHz captures are refused because resampling is not implemented. MP3 files are checked by decoding (bitrate, length, loudness), not sample for sample, and were only tested here on Linux and on synthetic audio, never listened to.
 - No gapless playback, playlists, ratings, history or media keys. The queue is not saved.
 - Library entries cannot be edited, and deleted files are not removed from the index.
 - Enabling an input and rescanning devices briefly freeze the window.

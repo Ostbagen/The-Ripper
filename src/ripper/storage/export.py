@@ -14,10 +14,10 @@ from pathlib import Path
 import soundfile as sf
 
 from ripper.intelligence import coverart
-from ripper.storage import flactags, naming
+from ripper.storage import flactags, mp3, naming
 from ripper.storage.session import Session
 
-FORMATS = {"flac": "FLAC", "wav": "WAV", "aiff": "AIFF"}
+FORMATS = {"flac": "FLAC", "wav": "WAV", "aiff": "AIFF", "mp3": "MP3"}
 SUBTYPES = {"int16": "PCM_16", "int24": "PCM_24", "int32": "PCM_32"}
 BLOCK = 65536
 
@@ -37,7 +37,9 @@ def plan(session: Session, destination: Path, template: str, fmt: str) -> list[P
     """Decide file names without writing anything (this is also the dry run)."""
     if fmt not in FORMATS:
         raise ValueError(f"unsupported export format: {fmt}")
-    if not sf.check_format(FORMATS[fmt], SUBTYPES[session.sample_format]):
+    if fmt == "mp3":
+        mp3.check(session.samplerate, session.channels)
+    elif not sf.check_format(FORMATS[fmt], SUBTYPES[session.sample_format]):
         raise ValueError(
             f"{fmt.upper()} cannot hold {session.sample_format} audio here; choose WAV or AIFF"
         )
@@ -81,6 +83,7 @@ def run(
     tracks: list[PlannedTrack],
     fmt: str,
     progress: Callable[[float, str], None] = lambda fraction, message: None,
+    mp3_quality: str = mp3.DEFAULT_QUALITY,
 ) -> dict:
     """Write each track, read it back and compare samples before reporting success.
 
@@ -91,36 +94,66 @@ def run(
     done = 0
     written = []
     warnings: list[str] = []
-    cover = _load_cover(session, warnings)
+    cover = _load_cover(
+        session, warnings, limit=None if fmt == "mp3" else flactags.MAX_BLOCK - 1024
+    )
+    lossy = mp3.quality(mp3_quality) if fmt == "mp3" else None
     for track in tracks:
         track.path.parent.mkdir(parents=True, exist_ok=True)
         temp = track.path.with_name(f".{uuid.uuid4().hex}.partial")
         try:
             expected = hashlib.sha256()
+            energy = 0.0
             with sf.SoundFile(session.master) as master:
                 master.seek(track.start)
-                with sf.SoundFile(
-                    temp,
-                    "w",
-                    session.samplerate,
-                    session.channels,
-                    SUBTYPES[session.sample_format],
-                    format=FORMATS[fmt],
-                ) as out:
-                    _tag(out, session, track)
+                if lossy:
+                    out = sf.SoundFile(
+                        temp,
+                        "w",
+                        session.samplerate,
+                        session.channels,
+                        "MPEG_LAYER_III",
+                        format="MP3",
+                        bitrate_mode=lossy.mode,
+                        compression_level=lossy.level,
+                    )
+                else:
+                    out = sf.SoundFile(
+                        temp,
+                        "w",
+                        session.samplerate,
+                        session.channels,
+                        SUBTYPES[session.sample_format],
+                        format=FORMATS[fmt],
+                    )
+                with out:
+                    if not lossy:
+                        _tag(out, session, track)
                     remaining = track.end - track.start
                     while remaining:
-                        block = master.read(min(BLOCK, remaining), dtype="int32", always_2d=True)
+                        block = master.read(
+                            min(BLOCK, remaining),
+                            dtype="float32" if lossy else "int32",
+                            always_2d=True,
+                        )
                         if not len(block):
                             raise OSError("the master is shorter than the track boundaries")
                         out.write(block)
-                        expected.update(block.tobytes())
+                        if lossy:
+                            energy += float((block.astype("float64") ** 2).sum())
+                        else:
+                            expected.update(block.tobytes())
                         remaining -= len(block)
                         done += len(block)
                         progress(done / total, f"Writing {track.path.name}")
             if fmt == "flac":
                 flactags.write(temp, _vorbis_tags(session, track, len(tracks)), cover)
-            if _sample_digest(temp) != expected.hexdigest():
+            if lossy:
+                mp3.write_tags(temp, _id3_tags(session, track, len(tracks)), _cover_pair(cover))
+                length = track.end - track.start
+                rms = (energy / max(1, length * session.channels)) ** 0.5
+                mp3.verify(temp, lossy, length, rms)
+            elif _sample_digest(temp) != expected.hexdigest():
                 raise OSError(f"verification failed for {track.path.name}")
             _publish(temp, track.path)
         finally:
@@ -145,7 +178,13 @@ def run(
         "artwork": session.artwork or None,
         "warnings": warnings,
         "format": fmt,
-        "processing": "none (sample-exact copy of the master)",
+        "processing": (
+            f"MP3 encoding, lossy: {lossy.label}. Checked by decoding (bitrate, length, loudness), "
+            "not sample for sample."
+            if lossy
+            else "none (sample-exact copy of the master)"
+        ),
+        "mp3_quality": lossy.id if lossy else None,
         "capture_gaps": session.gaps,
         "tracks": written,
     }
@@ -182,7 +221,42 @@ def _vorbis_tags(session: Session, track: PlannedTrack, count: int) -> dict[str,
     return {k: v for k, v in tags.items() if v}
 
 
-def _load_cover(session: Session, warnings: list[str]) -> flactags.Picture | None:
+def _cover_pair(cover: flactags.Picture | None) -> tuple[bytes, str] | None:
+    return (cover.data, cover.mime) if cover else None
+
+
+def _id3_tags(session: Session, track: PlannedTrack, count: int) -> mp3.Tags:
+    segment = session.segments[track.index]
+    release = session.release
+    musicbrainz: tuple[tuple[str, str], ...] = ()
+    if release.get("provider") == "musicbrainz":
+        musicbrainz = (
+            ("MusicBrainz Album Id", release.get("mbid", "")),
+            ("MusicBrainz Release Group Id", release.get("release_group_id", "")),
+            ("MusicBrainz Release Track Id", segment.track_mbid),
+            ("LABEL", release.get("label", "")),
+            ("CATALOGNUMBER", release.get("catalog_number", "")),
+            ("BARCODE", release.get("barcode", "")),
+        )
+    return mp3.Tags(
+        title=track.title,
+        artist=track.artist,
+        album=session.album,
+        album_artist=session.album_artist,
+        track=track.number,
+        track_total=count,
+        disc=session.disc,
+        year=session.year,
+        genre=session.genre,
+        comment=f"Source: {session.source_format}",
+        musicbrainz=musicbrainz,
+        recording_mbid=segment.recording_mbid if release.get("provider") == "musicbrainz" else "",
+    )
+
+
+def _load_cover(
+    session: Session, warnings: list[str], limit: int | None = flactags.MAX_BLOCK - 1024
+) -> flactags.Picture | None:
     path = session.artwork.get("path")
     if not path:
         return None
@@ -192,7 +266,7 @@ def _load_cover(session: Session, warnings: list[str]) -> flactags.Picture | Non
     except (OSError, ValueError) as exc:
         warnings.append(f"The chosen cover could not be used: {exc}")
         return None
-    if len(data) > flactags.MAX_BLOCK - 1024:
+    if limit is not None and len(data) > limit:
         warnings.append("The cover is too large to embed in FLAC; it was saved next to the tracks")
         return None
     return flactags.Picture(data, mime, width, height)

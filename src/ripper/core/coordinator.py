@@ -866,13 +866,14 @@ class Coordinator:
         destination = self.settings.exports_dir
         template = self.settings.naming_template
         fmt = self.settings.export_format
+        quality = self.settings.mp3_quality
 
         def work(job: JobContext) -> str:
             if not snapshot.master_sha256:
                 snapshot.store_checksum(sha256_file(snapshot.master))
             # Chosen now, so exports queued earlier are already on disk.
             tracks = export.plan(snapshot, destination, template, fmt)
-            report = export.run(snapshot, tracks, fmt, job.progress)
+            report = export.run(snapshot, tracks, fmt, job.progress, quality)
             for item in report["tracks"]:
                 info = scanner.read_info(Path(item["file"]))
                 self.db.upsert_file(

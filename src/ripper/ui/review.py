@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 from ripper.analysis import peaks
 from ripper.core.coordinator import Coordinator
 from ripper.core.playqueue import QueueItem
+from ripper.storage import mp3
 from ripper.storage.export import FORMATS
 from ripper.storage.session import SOURCE_FORMATS, Session
 from ripper.ui.identifydialog import IdentifyDialog
@@ -148,12 +149,20 @@ class ReviewPage(QWidget):
         for name in FORMATS:
             self.format.addItem(name.upper(), name)
         self.format.setCurrentIndex(max(0, self.format.findData(settings.export_format)))
+        self.mp3_quality = QComboBox()
+        self.mp3_quality.setAccessibleName("MP3 quality")
+        for q in mp3.QUALITIES.values():
+            self.mp3_quality.addItem(q.label, q.id)
+        self.mp3_quality.activated.connect(lambda *_: self._export_settings())
+        self.mp3_quality.setCurrentIndex(max(0, self.mp3_quality.findData(settings.mp3_quality)))
         self.template = QLineEdit(settings.naming_template)
         self.template.setAccessibleName("Naming template")
         self.template.editingFinished.connect(self._export_settings)
         self.format.activated.connect(lambda *_: self._export_settings())
+        self._show_quality()
         export_row = QHBoxLayout()
         export_row.addWidget(self.format)
+        export_row.addWidget(self.mp3_quality)
         export_row.addWidget(self.template, 1)
         export_row.addWidget(button("Preview names", self.preview))
         export_row.addWidget(button("Export tracks", self.export, "primary"))
@@ -180,6 +189,9 @@ class ReviewPage(QWidget):
     def load_export_settings(self) -> None:
         self.template.setText(self.core.settings.naming_template)
         self.format.setCurrentIndex(max(0, self.format.findData(self.core.settings.export_format)))
+        quality = self.mp3_quality.findData(self.core.settings.mp3_quality)
+        self.mp3_quality.setCurrentIndex(max(0, quality))
+        self._show_quality()
 
     def reload(self, select: Session | None = None) -> None:
         self.load_export_settings()
@@ -457,8 +469,13 @@ class ReviewPage(QWidget):
         self.wave.playhead = frame if mine else None
         self.wave.update()
 
+    def _show_quality(self) -> None:
+        self.mp3_quality.setVisible(self.format.currentData() == "mp3")
+
     def _export_settings(self) -> None:
         self.core.settings.export_format = self.format.currentData()
+        self.core.settings.mp3_quality = self.mp3_quality.currentData() or mp3.DEFAULT_QUALITY
+        self._show_quality()
         self.core.settings.naming_template = self.template.text()
 
     def preview(self) -> None:

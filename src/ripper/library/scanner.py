@@ -32,6 +32,32 @@ def _flac_extras(path: Path) -> dict:
     }
 
 
+def _id3_extras(path: Path) -> dict:
+    """Album artist, year and MusicBrainz ids from an MP3's ID3 tags."""
+    from mutagen.id3 import ID3, ID3NoHeaderError
+
+    try:
+        tags = ID3(path)
+    except (ID3NoHeaderError, OSError):
+        return {}
+
+    def text(frame: str) -> str:
+        return str(tags[frame].text[0]) if frame in tags and tags[frame].text else ""
+
+    def user(description: str) -> str:
+        frame = tags.get(f"TXXX:{description}")
+        return str(frame.text[0]) if frame and frame.text else ""
+
+    ufid = tags.get("UFID:http://musicbrainz.org")
+    year = text("TDRC") or text("TYER")
+    return {
+        "album_artist": text("TPE2"),
+        "year": year[:4] if year[:4].isdigit() else "",
+        "release_mbid": user("MusicBrainz Album Id"),
+        "recording_mbid": ufid.data.decode("ascii", "ignore") if ufid else "",
+    }
+
+
 def _cover(path: Path) -> str:
     for name in ("cover.jpg", "cover.png"):
         if (path.parent / name).is_file():
@@ -43,7 +69,14 @@ def read_info(path: Path) -> dict:
     with sf.SoundFile(path) as file:
         tags = file.copy_metadata()
         number = tags.get("tracknumber", "").split("/")[0]
-        extras = _flac_extras(path) if path.suffix.lower() == ".flac" else {}
+        suffix = path.suffix.lower()
+        extras = (
+            _flac_extras(path)
+            if suffix == ".flac"
+            else _id3_extras(path)
+            if suffix == ".mp3"
+            else {}
+        )
         return {
             **extras,
             "cover": _cover(path),
