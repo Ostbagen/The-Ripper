@@ -107,12 +107,15 @@ def run(
     fmt: str,
     progress: Callable[[float, str], None] = lambda fraction, message: None,
     quality: str = mp3.DEFAULT_QUALITY,
+    source: Path | None = None,
 ) -> dict:
     """Write each track, read it back and compare samples before reporting success.
 
     ``progress`` may raise to cancel; finished tracks stay, the one in progress
     is removed.
     """
+    source = source or session.master
+    repaired = source != session.master
     total = sum(t.end - t.start for t in tracks)
     done = 0
     written = []
@@ -125,7 +128,7 @@ def run(
         try:
             expected = hashlib.sha256()
             energy = 0.0
-            with sf.SoundFile(session.master) as master:
+            with sf.SoundFile(source) as master:
                 master.seek(track.start)
                 if lossy:
                     out_rate = target_rate(fmt, session.samplerate)
@@ -171,7 +174,7 @@ def run(
                             always_2d=True,
                         )
                         if not len(block):
-                            raise OSError("the master is shorter than the track boundaries")
+                            raise OSError("the source audio is shorter than the track boundaries")
                         remaining -= len(block)
                         if lossy:
                             energy += float((block.astype("float64") ** 2).sum())
@@ -240,10 +243,17 @@ def run(
             )
             + ". Checked by decoding (bitrate, length, loudness), not sample for sample."
             if lossy
-            else "none (sample-exact copy of the master)"
+            else (
+                f"click repair ({session.restoration.get('profile')}) applied first; "
+                f"sample-exact copy of {source.name}"
+                if repaired
+                else "none (sample-exact copy of the master)"
+            )
         ),
         "quality": lossy.id if lossy else None,
         "capture_gaps": session.gaps,
+        "source_file": source.name,
+        "click_repair": session.restoration.get("profile") if repaired else None,
         "tracks": written,
     }
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")

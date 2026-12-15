@@ -16,7 +16,7 @@ before touching anything online.
 ## Layout (`src/ripper/`)
 - `engine/`: audio capture/playback in a **separate process**, JSON lines over stdin/stdout.
   The PortAudio callback only copies bytes into a ring buffer. No metadata, no network here.
-- `storage/`: session folders (authoritative), WAV writer, export, FLAC tags.
+- `storage/`: session folders (authoritative), WAV writer, export, FLAC tags, click-repair files (`restore.py`; derived `restored-*.wav`, never the master).
 - `library/`: SQLite index (migrations via `PRAGMA user_version`, backup before migrating).
 - `core/`: coordinator, background jobs, settings, metadata policy, beets bridge.
 - `intelligence/`, `net/`: MusicBrainz, Cover Art Archive, LRCLIB, matching, HTTP client.

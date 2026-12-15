@@ -33,6 +33,7 @@ SOURCE_FORMATS = (
 MANIFEST = "session.json"
 MASTER = "master.wav"
 CHECKSUM = "master.sha256"
+RESTORATION = "restoration.json"
 SCHEMA = 2
 
 
@@ -91,6 +92,35 @@ class Session:
 
     def store_checksum(self, digest: str) -> None:
         (self.folder / CHECKSUM).write_text(f"{digest}  {MASTER}\n", encoding="ascii")
+
+    @property
+    def restoration(self) -> dict:
+        """The current click-repair result (kept in its own file, so no session save races it)."""
+        try:
+            data = json.loads((self.folder / RESTORATION).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return (
+            data
+            if isinstance(data, dict) and (self.folder / data.get("file", "")).is_file()
+            else {}
+        )
+
+    def set_restoration(self, data: dict) -> None:
+        temp = self.folder / (RESTORATION + ".tmp")
+        temp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(temp, self.folder / RESTORATION)
+
+    def clear_restoration(self) -> None:
+        (self.folder / RESTORATION).unlink(missing_ok=True)
+
+    @property
+    def export_source(self) -> Path:
+        """Where exports read from: the repaired copy if one is chosen, else the master."""
+        info = self.restoration
+        if info and info.get("use_for_export"):
+            return self.folder / info["file"]
+        return self.master
 
     @property
     def duration(self) -> float:

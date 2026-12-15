@@ -28,6 +28,7 @@ from ripper.ui.identifydialog import IdentifyDialog
 from ripper.ui.matchdialog import MatchDialog
 from ripper.ui.playback import PlayerBar
 from ripper.ui.renamedialog import RenameDialog
+from ripper.ui.restoredialog import RestoreDialog
 from ripper.ui.retagdialog import RetagDialog
 from ripper.ui.widgets import WaveformView, button, clock, label, table
 
@@ -142,6 +143,13 @@ class ReviewPage(QWidget):
             )
         )
 
+        tools.addWidget(
+            button(
+                "Repair clicks…",
+                self.repair_clicks,
+                tip="Automatically fix clicks into a new file; the original is never changed.",
+            )
+        )
         tools.addWidget(
             button(
                 "Rename exported files…",
@@ -436,6 +444,11 @@ class ReviewPage(QWidget):
         if not self.session:
             return
         RetagDialog(self.core, self.session, self).exec()
+
+    def repair_clicks(self) -> None:
+        if not self.session:
+            return
+        RestoreDialog(self.core, self.session, self).exec()
 
     def rename_exports(self) -> None:
         if not self.session:

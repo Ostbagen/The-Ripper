@@ -34,7 +34,7 @@ from ripper.library.db import Database
 from ripper.net.cache import Cache
 from ripper.net.http import Cancelled as NetCancelled
 from ripper.net.http import HttpClient, NetworkError, NotFound, Offline
-from ripper.storage import export, rename, retag
+from ripper.storage import export, rename, restore, retag
 from ripper.storage.session import (
     Session,
     list_sessions,
@@ -889,6 +889,28 @@ class Coordinator:
 
         return self.jobs.submit("Re-tag", snapshot.label, work, lane="export")
 
+    def restore_session(
+        self,
+        session: Session,
+        profile: str,
+        on_done: Callable[[dict], None] | None = None,
+    ) -> str:
+        """Repair clicks in a background job; writes a new file, never the master."""
+        if self.recording and self.recording.id == session.id:
+            raise RuntimeError("stop the recording before repairing it")
+        snapshot = Session.load(session.folder)
+
+        def work(job: JobContext) -> str:
+            report = restore.run(snapshot, profile, job.progress)
+            if on_done:
+                on_done(report)
+            n = report["counts"].get("repaired", 0) + report["counts"].get("repaired-tight", 0)
+            if not n:
+                return "No clicks needed repairing; nothing was changed"
+            return f"Repaired {n} clicks ({profile}); the master is untouched"
+
+        return self.jobs.submit("Repair clicks", snapshot.label, work, lane="export")
+
     def rename_plan(self, session: Session) -> list[rename.Move]:
         """New names for earlier exports under the current naming template (writes nothing)."""
         return rename.plan(session, self.settings.exports_dir, self.settings.naming_template)
@@ -940,7 +962,9 @@ class Coordinator:
                 snapshot.store_checksum(sha256_file(snapshot.master))
             # Chosen now, so exports queued earlier are already on disk.
             tracks = export.plan(snapshot, destination, template, fmt)
-            report = export.run(snapshot, tracks, fmt, job.progress, quality)
+            report = export.run(
+                snapshot, tracks, fmt, job.progress, quality, snapshot.export_source
+            )
             for item in report["tracks"]:
                 info = scanner.read_info(Path(item["file"]))
                 self.db.upsert_file(

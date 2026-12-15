@@ -359,8 +359,7 @@ class MatchDialog(QDialog):
         ]
         if written or embedded:
             parts.append(
-                f"Updated library: {written} folder(s) got cover.jpg, "
-                f"{embedded} file(s) embedded."
+                f"Updated library: {written} folder(s) got cover.jpg, {embedded} file(s) embedded."
             )
         if warnings:
             parts.append(warnings[0])
