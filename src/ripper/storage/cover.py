@@ -149,12 +149,9 @@ def apply_to_library(
         for row in rows:
             db.execute(
                 "UPDATE files SET cover = ? WHERE path = ?",
-                (
-                    cover_path
-                    if Path(row["path"]).parent == Path(cover_path).parent
-                    else sidecar_cover(row["path"]) or cover_path,
-                    row["path"],
-                ),
+                (cover_path if Path(row["path"]).parent == Path(cover_path).parent
+                 else sidecar_cover(row["path"]) or cover_path,
+                 row["path"]),
             )
             # Prefer the sidecar that actually sits next to each file.
             side = sidecar_cover(row["path"])
