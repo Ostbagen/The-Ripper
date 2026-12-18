@@ -411,3 +411,14 @@ Known limits: each candidate is re-judged on 2048 samples either side of it, so 
 Also: a quiet, ringing click tail that the AR model can predict is not detected, so only
 the sharp part of such a click is repaired. Events wider than the profile allows (2, 4 or 8 ms)
 are left alone and listed. Clicks and thresholds have not been calibrated for 78 rpm or tape.
+
+### Other restoration modules (18 Dec 2026)
+
+Not part of the click-repair paper, added alongside it as stages 2 and 3 of the chain in
+`storage/stages.py`: `analysis/filters.py` (rumble high-pass and hum notches, one linear-phase
+filter; hum is detected from the long-term spectrum and only filtered if a line stands out by 6 dB
+or more in at least 90% of 3-second frames) and `analysis/hiss.py` (spectral subtraction, noise
+floor from the 10th percentile of each frequency's level). Tested on synthetic defects; on the
+45 s real clip the hum scan found nothing to filter and hiss reduction lowered the quietest tenth
+by about 5, 7 and 8 dB (light, medium, strong) while the loudest tenth changed by 0.01 dB.
+Hiss reduction here is generic broadband noise reduction, not Dolby decoding.

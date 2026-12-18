@@ -8,7 +8,7 @@ import soundfile as sf
 
 from ripper.analysis import clicks
 from ripper.core.jobs import Cancelled
-from ripper.storage import export, naming, restore
+from ripper.storage import export, naming, restore, stages
 from ripper.storage.session import Session
 
 RATE = 44100
@@ -139,7 +139,7 @@ def test_report_lists_confidence_and_reason(tmp_path):
     assert report["profile"] == "aggressive" and report["note"]
     for event in report["events"]:
         assert {"confidence", "action", "audibility_margin_db", "stereo"} <= event.keys()
-    saved = json.loads((session.folder / session.restoration["report"]).read_text())
+    saved = json.loads((session.folder / stages.chain(session)[-1]["report"]).read_text())
     assert saved["counts"] == report["counts"]
 
 
@@ -181,7 +181,7 @@ def test_exports_come_from_the_repair_when_chosen(tmp_path):
     exported, _ = sf.read(tracks[0].path, dtype="int32", always_2d=True)
     repaired, _ = sf.read(session.export_source, dtype="int32", always_2d=True)
     assert np.array_equal(exported, repaired[: len(exported)])
-    assert report["click_repair"] == "balanced" and "click repair" in report["processing"]
+    assert report["click_repair"] == "balanced" and "Click repair" in report["processing"]
     info = session.restoration
     session.set_restoration({**info, "use_for_export": False})
     assert session.export_source == session.master
@@ -246,7 +246,7 @@ def test_dialog_repairs_in_the_background_and_reverts(tmp_path):
         dialog = RestoreDialog(core, session)
         assert dialog.profile.currentData() == "conservative"  # the safe default
         assert not dialog.revert_button.isEnabled()
-        dialog.start()
+        dialog.start_clicks()
         deadline = time.time() + 30
         while not session.restoration and time.time() < deadline:
             app.processEvents()

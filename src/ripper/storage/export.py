@@ -15,7 +15,7 @@ import soundfile as sf
 import soxr
 
 from ripper.intelligence import coverart
-from ripper.storage import flactags, mp3, naming, vorbis
+from ripper.storage import flactags, mp3, naming, stages, vorbis
 from ripper.storage.session import Session
 
 FORMATS = {
@@ -244,7 +244,7 @@ def run(
             + ". Checked by decoding (bitrate, length, loudness), not sample for sample."
             if lossy
             else (
-                f"click repair ({session.restoration.get('profile')}) applied first; "
+                f"restoration applied first ({'; '.join(stages.labels(session))}); "
                 f"sample-exact copy of {source.name}"
                 if repaired
                 else "none (sample-exact copy of the master)"
@@ -253,7 +253,12 @@ def run(
         "quality": lossy.id if lossy else None,
         "capture_gaps": session.gaps,
         "source_file": source.name,
-        "click_repair": session.restoration.get("profile") if repaired else None,
+        "click_repair": next(
+            (s.get("profile") for s in stages.chain(session) if s["stage"] == "clicks"), None
+        )
+        if repaired
+        else None,
+        "restoration": stages.labels(session) if repaired else [],
         "tracks": written,
     }
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")

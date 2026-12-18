@@ -34,7 +34,7 @@ from ripper.library.db import Database
 from ripper.net.cache import Cache
 from ripper.net.http import Cancelled as NetCancelled
 from ripper.net.http import HttpClient, NetworkError, NotFound, Offline
-from ripper.storage import export, rename, restore, retag
+from ripper.storage import cleanup, export, rename, restore, retag
 from ripper.storage.session import (
     Session,
     list_sessions,
@@ -910,6 +910,51 @@ class Coordinator:
             return f"Repaired {n} clicks ({profile}); the master is untouched"
 
         return self.jobs.submit("Repair clicks", snapshot.label, work, lane="export")
+
+    def filter_session(
+        self,
+        session: Session,
+        rumble_hz: int,
+        hum: bool,
+        on_done: Callable[[dict], None] | None = None,
+    ) -> str:
+        """Rumble high-pass and hum notches in a background job; writes a new file."""
+        if self.recording and self.recording.id == session.id:
+            raise RuntimeError("stop the recording before filtering it")
+        snapshot = Session.load(session.folder)
+
+        def work(job: JobContext) -> str:
+            report = cleanup.run_filters(snapshot, rumble_hz, hum, job.progress)
+            if on_done:
+                on_done(report)
+            if report.get("clipped_samples"):
+                job.warn(f"{report['clipped_samples']} samples clipped; see the report")
+            if not report["file"]:
+                return "No steady hum found and no rumble filter chosen; nothing was changed"
+            return "Filtered rumble and hum; the master is untouched"
+
+        return self.jobs.submit("Rumble and hum", snapshot.label, work, lane="export")
+
+    def denoise_session(
+        self,
+        session: Session,
+        strength: str,
+        on_done: Callable[[dict], None] | None = None,
+    ) -> str:
+        """Hiss reduction in a background job; writes a new file."""
+        if self.recording and self.recording.id == session.id:
+            raise RuntimeError("stop the recording before reducing its hiss")
+        snapshot = Session.load(session.folder)
+
+        def work(job: JobContext) -> str:
+            report = cleanup.run_hiss(snapshot, strength, job.progress)
+            if on_done:
+                on_done(report)
+            if report.get("clipped_samples"):
+                job.warn(f"{report['clipped_samples']} samples clipped; see the report")
+            return f"Reduced hiss ({strength}); the master is untouched"
+
+        return self.jobs.submit("Hiss reduction", snapshot.label, work, lane="export")
 
     def rename_plan(self, session: Session) -> list[rename.Move]:
         """New names for earlier exports under the current naming template (writes nothing)."""

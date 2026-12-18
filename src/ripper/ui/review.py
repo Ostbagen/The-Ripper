@@ -145,9 +145,12 @@ class ReviewPage(QWidget):
 
         tools.addWidget(
             button(
-                "Repair clicks…",
-                self.repair_clicks,
-                tip="Automatically fix clicks into a new file; the original is never changed.",
+                "Restore…",
+                self.open_restore,
+                tip=(
+                    "Repair clicks, filter rumble and hum, reduce hiss. Each step makes a new "
+                    "file; the original is never changed."
+                ),
             )
         )
         tools.addWidget(
@@ -445,7 +448,7 @@ class ReviewPage(QWidget):
             return
         RetagDialog(self.core, self.session, self).exec()
 
-    def repair_clicks(self) -> None:
+    def open_restore(self) -> None:
         if not self.session:
             return
         RestoreDialog(self.core, self.session, self).exec()

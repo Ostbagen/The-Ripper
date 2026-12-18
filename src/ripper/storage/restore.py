@@ -23,6 +23,7 @@ import numpy as np
 import soundfile as sf
 
 from ripper.analysis import clicks
+from ripper.storage import stages
 from ripper.storage.session import Session
 
 BITS = {"int16": 16, "int24": 24, "int32": 32}
@@ -128,21 +129,19 @@ def run(
     finally:
         temp.unlink(missing_ok=True)
         temp_diff.unlink(missing_ok=True)
-    previous = session.restoration
-    session.set_restoration(
+    stages.commit(
+        session,
         {
+            "stage": "clicks",
+            "label": f"Click repair ({profile.id})",
             "profile": profile.id,
             "file": final.name,
             "difference": final_diff.name,
             "report": f"restore-{stamp}.json",
-            "repairs": len(repairs),
+            "summary": f"{len(repairs)} clicks repaired",
             "created": report["created"],
-            "use_for_export": True,
-        }
+        },
     )
-    for key in ("file", "difference"):  # superseded derived files; the master is never touched
-        if previous.get(key) and previous[key] != session.restoration.get(key):
-            (folder / previous[key]).unlink(missing_ok=True)
     return report
 
 
@@ -162,6 +161,7 @@ def _report(
         "created": datetime.now().astimezone().isoformat(timespec="seconds"),
         "session": session.id,
         "master_sha256": session.master_sha256,
+        "stage": "clicks",
         "profile": profile.id,
         "settings": {
             "k_high": profile.k_high,
@@ -211,9 +211,5 @@ def _verify(master: Path, restored: Path, repairs: list[clicks.Event], channels:
 
 
 def discard(session: Session) -> None:
-    """Go back to the original: forget the repaired copy and delete its derived files."""
-    info = session.restoration
-    session.clear_restoration()
-    for key in ("file", "difference"):
-        if info.get(key):
-            (session.folder / info[key]).unlink(missing_ok=True)
+    """Go back to the original: forget every repaired copy and delete the derived files."""
+    stages.discard(session)
