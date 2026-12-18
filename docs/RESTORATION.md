@@ -402,10 +402,12 @@ Built from this document: `src/ripper/analysis/clicks.py` (DSP), `src/ripper/sto
 | 2D. Auditory model | Simplified stand-in only: ERB-spaced bands, spreading, a fixed offset and Terhardt's threshold in quiet. It is not an ERBlet and has not been checked against listening tests |
 | 3. Reconstruction | Bidirectional least-squares AR interpolation; cubic for 1-2 sample clicks and as a fallback; no stereo-assisted reconstruction yet |
 | 4-5. Profiles, confidence tiers | Built (Conservative default). Medium confidence repairs only the detected samples, and only when clearly audible |
-| 6. Evaluation | Synthetic clicks on synthetic music only. **Nothing has been measured on real records, and no repaired audio has been listened to.** Thresholds are starting points |
+| 6. Evaluation | Synthetic clicks on synthetic music, plus one listening check on 45 s of real vinyl (18 Dec 2026: a quiet passage, a cymbal and cowbell passage, one more). The owner heard only clicks and crackle in the Conservative and Aggressive difference files; no cymbal or cowbell bled through in any profile. One record, one listener, no measured ground truth, so thresholds are still starting points |
 | 7. Difference signal, non-destructive output | Built: `restored-*.wav`, `restored-*-difference.flac`, `restore-*.json`; the master is never opened for writing; every sample outside a reported repair is checked bit-identical |
 | Neural network | Not started, as recommended |
 
-Known limits: a quiet, ringing click tail that the AR model can predict is not detected, so only
+Known limits: results depend slightly on where the 16384-sample analysis blocks fall (about 13% of borderline events changed verdict when the same audio was processed as separate clips instead of one file); an overlapping-block analysis would remove this.
+
+Also: a quiet, ringing click tail that the AR model can predict is not detected, so only
 the sharp part of such a click is repaired. Events wider than the profile allows (2, 4 or 8 ms)
 are left alone and listed. Clicks and thresholds have not been calibrated for 78 rpm or tape.
