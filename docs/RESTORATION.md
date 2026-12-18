@@ -406,7 +406,7 @@ Built from this document: `src/ripper/analysis/clicks.py` (DSP), `src/ripper/sto
 | 7. Difference signal, non-destructive output | Built: `restored-*.wav`, `restored-*-difference.flac`, `restore-*.json`; the master is never opened for writing; every sample outside a reported repair is checked bit-identical |
 | Neural network | Not started, as recommended |
 
-Known limits: results depend slightly on where the 16384-sample analysis blocks fall (about 13% of borderline events changed verdict when the same audio was processed as separate clips instead of one file); an overlapping-block analysis would remove this.
+Known limits: each candidate is re-judged on 2048 samples either side of it, so verdicts mostly do not depend on where the analysis blocks fall (on the 45 s real clip about 95% of repairs agree when the same audio starts at a different point, up from about 80% with block-wide models). Borderline events can still flip. Aggressive runs at about real time on a laptop-class CPU; Conservative about six times faster.
 
 Also: a quiet, ringing click tail that the AR model can predict is not detected, so only
 the sharp part of such a click is repaired. Events wider than the profile allows (2, 4 or 8 ms)

@@ -84,7 +84,9 @@ PROFILES: dict[str, Profile] = {
 DEFAULT_PROFILE = "conservative"
 
 BLOCK = 16384  # samples whose events a block owns
-CONTEXT = 2048  # extra samples each side, for AR estimation and event surroundings
+CONTEXT = 4096  # extra samples each side, for AR estimation and event surroundings
+LOCAL = 2048  # each candidate is re-judged on this much audio either side of it
+SEED = 0.7  # block-level candidates use a relaxed threshold; the local re-check decides
 NOISE_CHUNK = 128
 PAD = 3  # samples repaired beyond each detected edge
 
@@ -187,7 +189,9 @@ def detector(x: np.ndarray, a: np.ndarray, floor: float) -> tuple[np.ndarray, np
     return stat, forward
 
 
-def candidates(stat: np.ndarray, profile: Profile, samplerate: int) -> list[tuple[int, int, float]]:
+def candidates(
+    stat: np.ndarray, profile: Profile, samplerate: int, seed: float = 1.0
+) -> list[tuple[int, int, float]]:
     """Group the statistic into regions: seeded high, grown while above the low threshold."""
     above = stat >= profile.k_low
     if not above.any():
@@ -198,7 +202,7 @@ def candidates(stat: np.ndarray, profile: Profile, samplerate: int) -> list[tupl
     found: list[tuple[int, int, float]] = []
     for s, e in zip(starts, ends, strict=True):
         peak = float(stat[s:e].max())
-        if peak >= profile.k_high:
+        if peak >= profile.k_high * seed:
             found.append((int(s), int(e), peak))
     # Regions separated by a few samples are one damaged region.
     gap = max(4, order_for(samplerate) // 4)
@@ -408,33 +412,53 @@ def process_block(
         stats.append((stat, fwd))
     events: list[Event] = []
     max_len = int(profile.max_ms / 1000 * samplerate)
+    seeds = [
+        candidates(stats[ch][0], profile, samplerate, SEED) if models[ch] is not None else []
+        for ch in range(channels)
+    ]
     for ch in range(channels):
-        a = models[ch]
-        if a is None:
+        if models[ch] is None:
             continue
-        stat = stats[ch][0]
-        for s, e, peak in candidates(stat, profile, samplerate):
+        for s, e, _ in seeds[ch]:
             if not own[0] <= s - PAD < own[1]:
                 continue
-            event = Event(ch, s, e, peak)
             if e - s > max_len:
-                event.action, event.reason = "too-long", "wider than this profile repairs"
+                peak = float(stats[ch][0][s:e].max())
+                if peak >= profile.k_high:
+                    event = Event(ch, s, e, peak)
+                    event.action = "too-long"
+                    event.reason = "wider than this profile repairs"
+                    events.append(event)
+                continue
+            # Re-judge on audio centred on the event, so the verdict does not depend on where
+            # this block happens to start.
+            lo, hi = max(0, s - LOCAL), min(frames, e + LOCAL)
+            local = _local_views(chunk, lo, hi, seeds, profile, samplerate, floor, order)
+            found = _local_region(local[ch], s - lo, e - lo, profile, samplerate)
+            if found is None:
+                continue
+            a, (ls, le, peak), views = found
+            s2, e2 = ls + lo, le + lo
+            event = Event(ch, s2, e2, peak)
+            if e2 - s2 > max_len:
+                event.action = "too-long"
+                event.reason = "wider than this profile repairs"
                 events.append(event)
                 continue
-            event.stereo, factor = _stereo(event, stats, ch)
-            pad = PAD
-            ps, pe = max(order, s - pad), min(frames - order, e + pad)
+            rel = Event(ch, ls, le, peak)
+            event.stereo, factor = _stereo(rel, [v[1:] for v in local], ch)
+            ps, pe = max(order, s2 - PAD, own[0]), min(frames - order, e2 + PAD)
             est, method = reconstruct(work[:, ch], ps, pe, a)
             if est is None:
                 event.reason = "no safe reconstruction"
                 events.append(event)
                 continue
-            damage = np.zeros(frames)
-            damage[ps:pe] = work[ps:pe, ch] - est
-            clean = work[:, ch].copy()
-            clean[ps:pe] = est
-            event.margin_db = audibility_margin(clean, damage, (ps + pe) // 2, samplerate)
-            attack = _attack_factor(stats[ch][1], s, e)
+            clean = work[lo:hi, ch].copy()
+            damage = np.zeros(hi - lo)
+            damage[ps - lo : pe - lo] = work[ps:pe, ch] - est
+            clean[ps - lo : pe - lo] = est
+            event.margin_db = audibility_margin(clean, damage, (ps + pe) // 2 - lo, samplerate)
+            attack = _attack_factor(views[1], ls, le)
             if attack < 1.0:
                 event.stereo += "; level changes around it (may be an attack)"
             event.confidence = _confidence(event, profile, samplerate, factor * attack)
@@ -445,7 +469,7 @@ def process_block(
                 event.confidence >= profile.maybe_at and event.margin_db >= profile.maybe_margin_db
             ):
                 # Medium confidence, clearly audible: repair only the detected samples.
-                ps, pe = max(order, s), min(frames - order, e)
+                ps, pe = max(order, s2, own[0]), min(frames - order, e2)
                 est, method = reconstruct(work[:, ch], ps, pe, a)
                 if est is None:
                     event.reason = "no safe reconstruction"
@@ -467,3 +491,54 @@ def process_block(
         event.start += offset
         event.end += offset
     return work, events
+
+
+def _local_views(
+    chunk: np.ndarray,
+    lo: int,
+    hi: int,
+    seeds: list[list[tuple[int, int, float]]],
+    profile: Profile,
+    samplerate: int,
+    floor: float,
+    order: int,
+) -> list[tuple[np.ndarray | None, np.ndarray, np.ndarray]]:
+    """Per channel: an AR model fitted on this window (other clicks taken out), and the
+    detector statistic and forward residual over it."""
+    views: list[tuple[np.ndarray | None, np.ndarray, np.ndarray]] = []
+    for ch in range(chunk.shape[1]):
+        x = chunk[lo:hi, ch]
+        cleaned = x.copy()
+        for s, e, _ in seeds[ch]:
+            if s < hi and e > lo and e - s < 200:
+                est = interpolate_cubic(cleaned, max(0, s - lo), min(hi - lo, e - lo))
+                if est is not None:
+                    cleaned[max(0, s - lo) : min(hi - lo, e - lo)] = est
+        a = fit_ar(cleaned, order)
+        if a is None:
+            zero = np.zeros(hi - lo)
+            views.append((None, zero, zero))
+        else:
+            stat, fwd = detector(x, a, floor)
+            views.append((a, stat, fwd))
+    return views
+
+
+def _local_region(
+    view: tuple[np.ndarray | None, np.ndarray, np.ndarray],
+    s: int,
+    e: int,
+    profile: Profile,
+    samplerate: int,
+) -> tuple[np.ndarray, tuple[int, int, float], tuple[np.ndarray, np.ndarray]] | None:
+    """The region the local statistic puts where the block-level candidate was, if any."""
+    a, stat, fwd = view
+    if a is None:
+        return None
+    best: tuple[int, int, float] | None = None
+    for ls, le, peak in candidates(stat, profile, samplerate):
+        if ls < e + PAD and le > s - PAD and (best is None or peak > best[2]):
+            best = (ls, le, peak)
+    if best is None:
+        return None
+    return a, best, (stat, fwd)

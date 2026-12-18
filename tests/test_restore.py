@@ -262,3 +262,45 @@ def test_dialog_repairs_in_the_background_and_reverts(tmp_path):
     finally:
         core.shutdown()
         engine.close()
+
+
+def test_verdicts_barely_depend_on_where_the_analysis_blocks_fall():
+    """The same audio, started a few thousand samples later, should give mostly the same repairs."""
+    rng = np.random.default_rng(7)
+    bad = music(8.0, seed=3)
+    for i in range(120):  # many quiet, borderline clicks
+        s = int(rng.integers(5000, len(bad) - 5000))
+        amp = rng.choice([-1, 1]) * rng.uniform(0.04, 0.3)
+        if i % 2 == 0:
+            bad[s : s + int(rng.integers(1, 4)), i % 2] += amp
+        else:
+            tt = np.arange(30)
+            ring = np.exp(-tt / 8) * np.sin(2 * np.pi * 4000 * tt / RATE)
+            bad[s : s + 30, i % 2] += amp * ring
+    profile = clicks.PROFILES["balanced"]
+
+    def repairs(signal, offset):
+        found = []
+        n = len(signal)
+        for start in range(0, n, clicks.BLOCK):
+            end = min(start + clicks.BLOCK, n)
+            lo, hi = max(0, start - clicks.CONTEXT), min(n, end + clicks.CONTEXT)
+            _, events = clicks.process_block(
+                signal[lo:hi], (start - lo, end - lo), lo, profile, RATE, 2.0**-22
+            )
+            found += [
+                (e.channel, e.start + offset, e.end + offset)
+                for e in events
+                if e.action.startswith("repaired")
+            ]
+        return found
+
+    base = repairs(bad, 0)
+    assert len(base) > 20
+    for shift in (3001, 7777, 12345):
+        base_part = [e for e in base if e[1] > shift + 8000]
+        other = repairs(bad[shift:], shift)
+        kept = sum(
+            any(c == c2 and s <= e2 and e >= s2 for c2, s2, e2 in other) for c, s, e in base_part
+        )
+        assert kept / len(base_part) >= 0.75, (shift, kept, len(base_part))
