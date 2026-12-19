@@ -65,5 +65,17 @@ build, its own licence terms); Rust with Tauri (good real-time behaviour, more a
 plumbing to write); Electron (weak access to audio devices). The process boundary
 keeps the option of moving only the engine later.
 
-DSP (phase 4) will be an ordered chain of modules, run inside the engine for live
-playback and in a job for offline rendering, always writing new files.
+## Restoration: offline and live
+
+Offline (`storage/restore.py`, `storage/cleanup.py`, `storage/stages.py`): an ordered chain
+(clicks, rumble/hum, hiss), each stage a job that reads the previous stage's file and writes a
+new one plus a difference file and a report. `master.wav` is never opened for writing.
+
+Live (`engine/dsp.py`, `engine/playback.py`): the same analysis code (`ripper.analysis`, numpy
+only) runs inside the engine process, but never in the audio callback. A worker thread computes
+a *wet* copy of the file in 32768-sample blocks a few seconds ahead of the play position; the
+reader thread picks dry or wet block by block and crossfades over one block (about 45 ms) when
+the choice changes, so switching is click-free. If the wet audio is not ready, playback stays on
+what it was playing. Live click repair is limited to Conservative and Balanced; Aggressive runs
+at about real time and would leave no margin. The playback ring is 0.5 s so a switch is heard
+within about half a second. Nothing live is written to disk.

@@ -74,6 +74,7 @@ class Engine:
             "play_pause": p.pause,
             "play_resume": p.resume,
             "play_seek": p.seek,
+            "play_dsp": p.set_dsp,
             "play_stop": p.stop,
             "set_volume": p.set_volume,
         }

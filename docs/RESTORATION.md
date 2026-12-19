@@ -422,3 +422,13 @@ floor from the 10th percentile of each frequency's level). Tested on synthetic d
 45 s real clip the hum scan found nothing to filter and hiss reduction lowered the quietest tenth
 by about 5, 7 and 8 dB (light, medium, strong) while the loudest tenth changed by 0.01 dB.
 Hiss reduction here is generic broadband noise reduction, not Dolby decoding.
+
+### Live playback (19 Dec 2026)
+
+`engine/dsp.py` runs stages 1-3 ahead of the play position and crossfades between the original
+and the processed audio. Each stage on its own equals the offline result to float precision away
+from the first and last second of a file (click repair even at the ends). With all stages on,
+live and offline differ by up to about 0.1% of full scale, because the offline stages measure
+hum and the noise floor on the previous stage's output and the live chain measures them on the
+original file. Measured on this sandbox: all four modules together run at about 4.6 times real
+time. Aggressive click repair is not offered live.

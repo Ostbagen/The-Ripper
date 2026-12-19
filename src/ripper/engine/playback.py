@@ -10,9 +10,11 @@ import numpy as np
 import soundfile as sf
 
 from ripper.engine.backends import AudioBackend, Stream
+from ripper.engine.dsp import DspSettings, LiveChain
 from ripper.engine.ringbuffer import RingBuffer
 
 BLOCK_FRAMES = 2048
+RING_SECONDS = 0.5  # short, so switching live processing is heard within about half a second
 
 
 class _Session:
@@ -31,17 +33,21 @@ class _Session:
         self.start = max(0, min(start, self.end))
         self.file.seek(self.start)
         self.frame_bytes = self.channels * 4
-        self.ring = RingBuffer(self.samplerate * self.frame_bytes)  # one second
+        self.ring = RingBuffer(int(self.samplerate * RING_SECONDS) * self.frame_bytes)
+        self.chain = LiveChain(path, player.dsp, player.measured.setdefault(path, {}))
+        self.out_gen = 0  # which signal is being played: 0 = original, else a wet generation
+        self.dropouts = 0
         self.consumed = 0
         self.eof = False
         self.stop = threading.Event()
         self.player = player
-        self._fill()
         try:
+            self._fill()
             self.stream: Stream = player.backend.open_output(
                 device, self.samplerate, self.channels, self._on_audio
             )
         except Exception:
+            self.chain.close()
             self.file.close()
             raise
         self.thread = threading.Thread(target=self._run, name="playback-reader", daemon=True)
@@ -73,11 +79,32 @@ class _Session:
             if wanted <= 0:
                 self.eof = True
                 return
+            at = self.file.tell()
             block = self.file.read(wanted, dtype="float32", always_2d=True)
             if not len(block):
                 self.eof = True
                 return
-            self.ring.write(np.ascontiguousarray(block))
+            self.ring.write(np.ascontiguousarray(self._choose(at, block)))
+
+    def _choose(self, at: int, dry: np.ndarray) -> np.ndarray:
+        """Original or live-processed audio for this block, crossfading when it changes."""
+        chain = self.chain
+        chain.hint(at)
+        want = chain.generation if chain.enabled else 0
+        current = dry if self.out_gen == 0 else chain.fetch(self.out_gen, at, len(dry))
+        if current is None:  # the wet audio we were playing is gone: fall back to the original
+            current = dry
+            if self.out_gen:
+                self.dropouts += 1
+            self.out_gen = 0
+        if want == self.out_gen:
+            return current
+        target = dry if want == 0 else chain.fetch(want, at, len(dry))
+        if target is None:
+            return current  # not ready yet: carry on with what is playing
+        ramp = np.linspace(0.0, 1.0, len(dry) + 1, dtype=np.float32)[1:, None]
+        self.out_gen = want
+        return current + (target - current) * ramp
 
     def _run(self) -> None:
         ticks = 0
@@ -102,6 +129,7 @@ class _Session:
         try:
             self.stream.close()
         finally:
+            self.chain.close()
             self.file.close()
 
 
@@ -112,6 +140,8 @@ class Player:
         self.volume = 1.0
         self.paused = False
         self.underruns = 0
+        self.dsp = DspSettings()
+        self.measured: dict[str, dict[str, Any]] = {}  # per file: hum lines, noise floor
         self._session: _Session | None = None
 
     def play(
@@ -121,7 +151,10 @@ class Player:
         end: int | None = None,
         device: int | None = None,
         paused: bool = False,
+        dsp: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if dsp is not None:
+            self.dsp = DspSettings.from_dict(dsp)
         self.stop()
         self.paused = paused
         session = _Session(self, path, start, end, device)
@@ -150,6 +183,14 @@ class Player:
             "channels": s.channels,
             "underruns": self.underruns,
             "device_flags": getattr(s.stream, "flagged", 0),
+            "dsp": {
+                "settings": self.dsp.as_dict(),
+                "supported": s.chain.supported,
+                "active": s.out_gen != 0,
+                "ahead_seconds": round(s.chain.ahead_seconds(), 1) if s.chain.enabled else 0.0,
+                "dropouts": s.dropouts,
+                "error": s.chain.error,
+            },
         }
 
     def pause(self) -> None:
@@ -163,6 +204,13 @@ class Player:
         if s is None:
             return self.status()
         return self.play(s.path, frame, s.region_end, s.device, paused=self.paused)
+
+    def set_dsp(self, **settings: Any) -> dict[str, Any]:
+        """Change live restoration while playing; takes effect within about half a second."""
+        self.dsp = DspSettings.from_dict(settings)
+        if self._session is not None:
+            self._session.chain.configure(self.dsp)
+        return self.status()
 
     def set_volume(self, volume: float) -> None:
         self.volume = max(0.0, min(1.0, volume))

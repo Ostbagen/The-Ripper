@@ -44,6 +44,12 @@ class Settings:
     silence_min_gap: float = 1.5
     volume: float = 0.8
     monitor_volume: float = 0.7
+    # Live restoration while playing (the Restore button in the player bar; off by default).
+    live_on: bool = False
+    live_clicks: str = ""  # "", "conservative" or "balanced"
+    live_rumble_hz: int = 0
+    live_hum: bool = False
+    live_hiss: str = ""  # "", "light", "medium" or "strong"
     # Online services. Nothing is sent anywhere unless you start a lookup, and
     # offline mode blocks all of it.
     offline_mode: bool = False
@@ -67,6 +73,17 @@ class Settings:
         return {"mp3": self.mp3_quality, "ogg": self.ogg_quality, "opus": self.opus_quality}.get(
             fmt, ""
         )
+
+    def live_dsp(self) -> dict:
+        """What to ask the engine for; everything off while the Restore button is off."""
+        if not self.live_on:
+            return {}
+        return {
+            "clicks": self.live_clicks,
+            "rumble_hz": self.live_rumble_hz,
+            "hum": self.live_hum,
+            "hiss": self.live_hiss,
+        }
 
     @property
     def sessions_dir(self) -> Path:

@@ -62,6 +62,12 @@ def test_record_split_export_play(tmp_path, monkeypatch):
         pump(app, 0.4)
         assert window.player.state == "playing"
         assert window.player.title.text() == "First"
+        # live restoration: choosing a module switches it on and the engine confirms it
+        window.player._set_live("live_hiss", "light")
+        assert window.player.live.isChecked() and window.core.settings.live_hiss == "light"
+        assert window.player.live_status.text() in ("preparing…", "restoring")
+        window.player.live.setChecked(False)
+        assert window.player.live_status.text() == "" and not window.core.settings.live_on
         pump(app, 4, lambda: window.player.title.text() != "First")
         assert window.player.title.text() == "Track 02", "the queue advances on its own"
 

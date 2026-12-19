@@ -5,13 +5,15 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QSlider,
+    QToolButton,
     QVBoxLayout,
 )
 
@@ -109,8 +111,24 @@ class PlayerBar(QFrame):
 
         self.queue_btn = button("☰", self._toggle_queue_hint, "transport", "Queue")
 
+        self.live = QToolButton()
+        self.live.setText("Restore")
+        self.live.setCheckable(True)
+        self.live.setChecked(coordinator.settings.live_on)
+        self.live.setAccessibleName("Live restoration")
+        self.live.setToolTip(
+            "Restore while playing: switch on to hear it, off to hear the original. "
+            "The arrow chooses what it does."
+        )
+        self.live.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.live.setMenu(self._live_menu())
+        self.live.toggled.connect(self._live_toggled)
+        self.live_status = label("", "muted")
+
         right = QHBoxLayout()
         right.setSpacing(10)
+        right.addWidget(self.live_status)
+        right.addWidget(self.live)
         right.addWidget(self.lyrics_btn)
         right.addWidget(label("🔊", "muted"))
         right.addWidget(self.volume)
@@ -124,6 +142,81 @@ class PlayerBar(QFrame):
         layout.addLayout(left, 2)
         layout.addLayout(centre, 5)
         layout.addLayout(right, 2)
+
+    # ── Live restoration ──────────────────────────────────────
+
+    def _choice_menu(self, menu: QMenu, title: str, options, current, setter) -> None:
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        menu.addSection(title)
+        for text, value in options:
+            action = QAction(text, menu, checkable=True)
+            action.setChecked(value == current)
+            action.triggered.connect(lambda _=False, v=value: setter(v))
+            group.addAction(action)
+            menu.addAction(action)
+
+    def _live_menu(self) -> QMenu:
+        s = self.core.settings
+        menu = QMenu(self)
+        self._choice_menu(
+            menu,
+            "Clicks",
+            [("Off", ""), ("Conservative", "conservative"), ("Balanced", "balanced")],
+            s.live_clicks,
+            lambda v: self._set_live("live_clicks", v),
+        )
+        self._choice_menu(
+            menu,
+            "Rumble",
+            [("Off", 0), ("Cut below 15 Hz", 15), ("Cut below 20 Hz", 20), ("Cut below 30 Hz", 30)],
+            s.live_rumble_hz,
+            lambda v: self._set_live("live_rumble_hz", v),
+        )
+        menu.addSection("Hum")
+        hum = QAction("Remove steady mains hum if found", menu, checkable=True)
+        hum.setChecked(s.live_hum)
+        hum.toggled.connect(lambda on: self._set_live("live_hum", on))
+        menu.addAction(hum)
+        self._choice_menu(
+            menu,
+            "Hiss (generic noise reduction, not Dolby)",
+            [("Off", ""), ("Light", "light"), ("Medium", "medium"), ("Strong", "strong")],
+            s.live_hiss,
+            lambda v: self._set_live("live_hiss", v),
+        )
+        return menu
+
+    def _set_live(self, name: str, value: Any) -> None:
+        setattr(self.core.settings, name, value)
+        if not self.live.isChecked():
+            self.live.setChecked(True)  # choosing something means you want to hear it
+        else:
+            self._push_live()
+
+    def _live_toggled(self, on: bool) -> None:
+        self.core.settings.live_on = on
+        self._push_live()
+
+    def _push_live(self) -> None:
+        if self.state != "stopped":
+            self._show_live(self._request("play_dsp", **self.core.settings.live_dsp()))
+
+    def _show_live(self, status: dict[str, Any] | None) -> None:
+        dsp = (status or {}).get("dsp")
+        if not dsp or not self.core.settings.live_on or not dsp["settings"]:
+            self.live_status.setText("")
+        elif not dsp["supported"]:
+            self.live_status.setText("mono/stereo only")
+        elif dsp["error"]:
+            self.live_status.setText("restoration failed")
+            self.live_status.setToolTip(dsp["error"])
+        elif not any(dsp["settings"].values()):
+            self.live_status.setText("nothing chosen")
+        elif dsp["active"]:
+            self.live_status.setText("restoring")
+        else:
+            self.live_status.setText("preparing…")
 
     # ── Public API (unchanged contract) ───────────────────────
 
@@ -171,6 +264,7 @@ class PlayerBar(QFrame):
             start=item.start if frame is None else frame,
             end=item.end,
             device=self._device_id(),
+            dsp=self.core.settings.live_dsp(),
         )
         if status is None:
             self._reset()
@@ -266,6 +360,7 @@ class PlayerBar(QFrame):
         if status["state"] == "stopped" or not item or status["path"] != item.path:
             return
         self._status = status
+        self._show_live(status)
         self.state = status["state"]
         self.play_button.setText("⏸" if self.state == "playing" else "▶")
         rate = status["samplerate"]
